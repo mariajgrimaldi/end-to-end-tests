@@ -46,6 +46,7 @@ measured, and issues are opened by hand from them.
 | `RBAC-015`  | `openedx/edx-platform` / `openedx-authz`                 | **filed** - [authz#521](https://github.com/openedx/openedx-authz/issues/521) (tracked here as [#118](https://github.com/openedx/end-to-end-tests/issues/118)), `test.fail` on TC-00640 |
 | `RBAC-016`  | BTR test plan (TC-00632 expectation)                     | **resolved** — by design: re-runs never copied the team; [wg#617](https://github.com/openedx/wg-build-test-release/issues/617) (tracked here as [#119](https://github.com/openedx/end-to-end-tests/issues/119)), TC-00632 marked `disputed` |
 | `RBAC-017`  | `openedx/frontend-app-admin-console` (`verawood`)        | **filed** — [wg#609](https://github.com/openedx/wg-build-test-release/issues/609), fixed on `main`; gates `rbac-console-next` |
+| `RBAC-019`  | `openedx/openedx-platform` (`verawood`)                  | open, fixed on `main`; backports tracked in [openedx-authz#513](https://github.com/openedx/openedx-authz/issues/513); gates `rbac-course-role-checks` |
 | `AUTH-004`  | `openedx/frontend-app-authoring`                         | open, not asserted — Help topics are, their doc links are not                  |
 | `AUTH-005`  | `openedx/frontend-app-authoring` (outline card selection is mouse-only) | open, not asserted — found while re-measuring `AUTH-002` |
 | `BASE-002`  | `openedx/frontend-base` (shell header)                   | open, no `fixme` — worked around by selector                                   |
@@ -2097,6 +2098,46 @@ everywhere; the comparison against the API is a second test gated on the
 `rbac-console-next` capability, declared for `main`. The gap is therefore
 visible as a capability `verawood` does not have, rather than as a red case on a
 release nobody is going to fix.
+
+### `RBAC-019`: course roles get less (or more) than their permissions on `verawood`
+
+**Where:** Studio and the LMS on a course under `authz.enable_course_authoring`,
+`release/verawood` at `9e4ae32092` (openedx-authz 1.23.0). Fixed on `main`; the
+fixes are being backported in
+[openedx-authz#513](https://github.com/openedx/openedx-authz/issues/513).
+
+**What happens:** measured with accounts that hold only the role under test
+(`roleOnlyCast`).
+
+- Course Auditor and Course Editor are refused (403) reading advanced settings,
+  the Advanced Settings page's proctoring errors, certificates, group
+  configurations, proctored exam settings and library updates, although
+  1.23.0 gives them the `view_*` permission of each.
+- A Course Auditor is refused (403) opening a unit, and Course Auditor and
+  Course Editor are refused (403) copying a unit to the clipboard.
+- A Course Editor is refused (403) starting the course optimizer, and Course
+  Admin, Staff and Editor are refused (404) syncing a library update without a
+  role on the library. The sync view answers 404, not 403, to a reader who may
+  not sync (both with and without the fix).
+- Course Staff who are not global staff get no reindex link, and can't change
+  `allow_proctoring_opt_out`.
+- A user holding a role on `course-v1:*` is refused the instructor dashboard
+  (403), and, with AuthZ on for the whole site, Studio home answers 500
+  (an `AttributeError`, since a platform-wide scope has no `org`).
+- The gradebook's search answers 500 when it lists a user whose only course
+  role is an AuthZ one with a legacy equivalent (`course_staff`), because the
+  role prefetch reuses a variable only the legacy loop sets.
+
+One case goes the other way. With the backport of openedx-platform#39112 and
+without openedx-platform#39197, a Course Editor can no longer tag a course with
+its organization's taxonomy (403), because the tagging rule now checks that the
+user can see the taxonomy, and that check does not recognize Course Editor.
+
+**Coverage impact:** the cases are tagged `rbac-course-role-checks`, declared on
+`main`; `verawood` declares it once a release ships the backports. Course
+creator status is a legacy `CourseAccessRole` row and hid two of these (the
+gradebook crash and the tagging refusal), which is why the cases use
+`roleOnlyCast` instead of `rbacCast`.
 
 ### The console's Studio session answers reads it will refuse writes
 
