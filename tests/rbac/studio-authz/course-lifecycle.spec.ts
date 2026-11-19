@@ -344,6 +344,74 @@ test.describe(
     );
 
     test(
+      'makes the re-running user the AuthZ admin of the new run',
+      { tag: '@rbac-course-role-checks' },
+      async ({ page, config, adminLms, studioAuthorSession, resyncStudioAuthor }, testInfo) => {
+        void studioAuthorSession;
+        const adminUsername = config.credentials.admin?.username ?? '';
+        const org = newOrgName(getRunId(), `A${testInfo.parallelIndex}R${testInfo.retry}`);
+        const source = await migrationCourse(
+          page.request,
+          config,
+          getRunId(),
+          `RA${testInfo.parallelIndex}R${testInfo.retry}`,
+          org,
+        );
+
+        await adminLms((session) =>
+          setOrgFlagOverride(session, config, org, {
+            flag: AUTHZ_COURSE_AUTHORING_FLAG,
+            choice: 'on',
+            enabled: true,
+            note: `e2e ${testInfo.testId}`,
+          }),
+        );
+
+        try {
+          // The re-run is taken by the superuser, as in TC-00632: a non-superuser's
+          // new course under an organization override is refused by
+          // `add_instructor`'s caller-authority check (`RBAC-015`), which is a
+          // different defect. The new run's key does not exist when the re-run
+          // assigns its instructor role, so the role is written in AuthZ for a
+          // scope that is created afterwards.
+          await resyncStudioAuthor();
+          const identity = newCourseIdentity(
+            config,
+            getRunId(),
+            `RB${testInfo.parallelIndex}R${testInfo.retry}`,
+          );
+          const destination = {
+            ...identity,
+            org,
+            run: 'e2e-rerun',
+            courseKey: courseKeyFor(org, identity.number, 'e2e-rerun'),
+          };
+          // Read as the superuser that took the re-run, until the new run's team
+          // is written: the re-run can report success before it is.
+          await adminLms(async (session) => {
+            const rerunKey = await rerunCourse(session, config, source, destination);
+            await waitForRerun(session, config, rerunKey);
+            await expect
+              .poll(
+                async () =>
+                  (
+                    await listRoleUsers(session, config, rerunKey, { pageSize: 100 })
+                  ).members.flatMap((member) =>
+                    member.roles.map((role) => `${member.username}:${role}`),
+                  ),
+                { timeout: TIMEOUTS.rbacMigration },
+              )
+              .toContain(`${adminUsername}:course_admin`);
+          });
+        } finally {
+          await adminLms((session) =>
+            clearOrgFlagOverride(session, config, org, AUTHZ_COURSE_AUTHORING_FLAG, 'e2e teardown'),
+          );
+        }
+      },
+    );
+
+    test(
       'lists an organization holder only the courses of that organization',
       {
         tag: '@authz-auto-migration',
