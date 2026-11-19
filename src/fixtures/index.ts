@@ -17,6 +17,7 @@ import {
   provisionAuthorSession,
   provisionLearnerAccount,
   provisionLearnerSession,
+  provisionStudioSession,
   reauthenticateStudioAuthor,
   withAdminSession,
 } from '../accounts';
@@ -1201,6 +1202,24 @@ export const RBAC_CAST_PARTS = [
 
 export type RbacCastPart = (typeof RBAC_CAST_PARTS)[number];
 
+/**
+ * The parts {@link WorkerFixtures.roleOnlyCast} casts: one account per AuthZ
+ * course role, plus `outsider` (no role) and the platform-wide holders of
+ * `course-v1:*`. Unlike the {@link RBAC_CAST_PARTS}, these accounts are not
+ * course creators, so each holds nothing but the role a case gives it.
+ */
+export const ROLE_ONLY_CAST_PARTS = [
+  'courseAdmin',
+  'courseStaff',
+  'courseEditor',
+  'courseAuditor',
+  'outsider',
+  'platformAdmin',
+  'platformStaff',
+] as const;
+
+export type RoleOnlyCastPart = (typeof ROLE_ONLY_CAST_PARTS)[number];
+
 /** The parts {@link WorkerFixtures.forumCast} casts. */
 export type ForumCastPart = 'poster' | 'moderator';
 
@@ -1434,6 +1453,15 @@ export interface WorkerFixtures {
    */
   rbacCast: (part: RbacCastPart) => Promise<StudioColleague>;
   /**
+   * The {@link rbacCast} rule for accounts that must hold **only** the role a
+   * case gives them: one account per part per worker, with an LMS and a Studio
+   * session and no course creator status. The legacy course creator role is a
+   * `CourseAccessRole` row, and the platform's role checks read those rows
+   * alongside AuthZ assignments, so a creator account can take a code path a
+   * plain role holder never would.
+   */
+  roleOnlyCast: (part: RoleOnlyCastPart) => Promise<StudioColleague>;
+  /**
    * `count` registered, activated accounts that play no part at all: no
    * session, no Studio access, no role until a spec gives them one. For a case
    * that needs a team **wide** rather than capable — the console's pager, which
@@ -1574,6 +1602,60 @@ export interface AdminConsoleFixture {
 
 /** Runs one unit of admin work on a fresh LMS Django session, under the admin lock. */
 export type AdminLmsRunner = <T>(work: (session: APIRequestContext) => Promise<T>) => Promise<T>;
+
+/**
+ * A worker's cast of Studio accounts, one per part, provisioned with
+ * `provision` on first use and closed when the worker ends. Backs
+ * {@link WorkerFixtures.rbacCast} and {@link WorkerFixtures.roleOnlyCast}.
+ */
+async function useStudioCast<Part extends string>(
+  playwright: PlaywrightWorkerArgs['playwright'],
+  browser: Browser,
+  use: (cast: (part: Part) => Promise<StudioColleague>) => Promise<void>,
+  provision: (request: APIRequestContext, config: AppConfig) => Promise<LearnerIdentity>,
+): Promise<void> {
+  const config = getConfig();
+  const cast = new Map<Part, StudioColleague>();
+  const made: StudioColleague[] = [];
+
+  await use(async (part) => {
+    const existing = cast.get(part);
+    if (existing !== undefined) return existing;
+
+    const request = await newCleanRequestContext(playwright.request);
+    let identity: LearnerIdentity;
+    try {
+      identity = await provision(request, config);
+    } catch (error) {
+      if (error instanceof AccountNotConfiguredError) {
+        // skip-kind: suite-config
+        base.skip(true, error.message);
+      }
+      throw error;
+    }
+    const context = await newCleanBrowserContext(browser);
+    await context.addCookies((await request.storageState()).cookies);
+    const castPage = await context.newPage();
+    const member: StudioColleague = {
+      identity,
+      request,
+      context,
+      page: castPage,
+      libraryPage: new LibraryPage(castPage, config),
+      unitPage: new StudioUnitPage(castPage, config),
+      libraryPicker: new LibraryPickerDialog(castPage, config),
+      studioHomePage: new StudioHomePage(castPage, config),
+    };
+    cast.set(part, member);
+    made.push(member);
+    return member;
+  });
+
+  for (const member of made) {
+    await member.context.close();
+    await member.request.dispose();
+  }
+}
 
 /** What {@link WorkerFixtures.authzCourse} hands a spec: a course under AuthZ. */
 export interface AuthzCourse extends AuthoredCourse {
@@ -3022,50 +3104,19 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
 
   rbacCast: [
     async ({ playwright, browser }, use) => {
-      const config = getConfig();
-      const cast = new Map<RbacCastPart, StudioColleague>();
-      const made: StudioColleague[] = [];
-
-      await use(async (part) => {
-        const existing = cast.get(part);
-        if (existing !== undefined) return existing;
-
-        const request = await newCleanRequestContext(playwright.request);
+      await useStudioCast(playwright, browser, use, (request, config) => {
         const staffState = authStateFile('staff');
-        let identity: LearnerIdentity;
-        try {
-          identity = await provisionAuthorSession(request, config, {
-            adminStorageState: isUsableStateFile(staffState) ? staffState : undefined,
-          });
-        } catch (error) {
-          if (error instanceof AccountNotConfiguredError) {
-            // skip-kind: suite-config
-            base.skip(true, error.message);
-          }
-          throw error;
-        }
-        const context = await newCleanBrowserContext(browser);
-        await context.addCookies((await request.storageState()).cookies);
-        const castPage = await context.newPage();
-        const member: StudioColleague = {
-          identity,
-          request,
-          context,
-          page: castPage,
-          libraryPage: new LibraryPage(castPage, config),
-          unitPage: new StudioUnitPage(castPage, config),
-          libraryPicker: new LibraryPickerDialog(castPage, config),
-          studioHomePage: new StudioHomePage(castPage, config),
-        };
-        cast.set(part, member);
-        made.push(member);
-        return member;
+        return provisionAuthorSession(request, config, {
+          adminStorageState: isUsableStateFile(staffState) ? staffState : undefined,
+        });
       });
+    },
+    { scope: 'worker', timeout: TIMEOUTS.studioSetup },
+  ],
 
-      for (const member of made) {
-        await member.context.close();
-        await member.request.dispose();
-      }
+  roleOnlyCast: [
+    async ({ playwright, browser }, use) => {
+      await useStudioCast(playwright, browser, use, provisionStudioSession);
     },
     { scope: 'worker', timeout: TIMEOUTS.studioSetup },
   ],

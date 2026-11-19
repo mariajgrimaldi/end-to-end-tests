@@ -102,17 +102,31 @@ export async function provisionAuthorSession(
   config: AppConfig,
   options: { readonly adminStorageState?: string } = {},
 ): Promise<LearnerIdentity> {
+  const identity = await provisionStudioSession(request, config);
+
+  const status = await fetchCourseCreatorStatus(request, config);
+  if (status !== 'granted') {
+    await accountGrantCourseCreator({ config, request, identity, ...options });
+  }
+  return identity;
+}
+
+/**
+ * Steps 1 and 2 of {@link provisionAuthorSession}: a registered account with an
+ * LMS and a Studio session, and **no** course creator status. The legacy course
+ * creator role is a `CourseAccessRole` row, so an account that must hold nothing
+ * but the role a case gives it (the role-only RBAC cast) is provisioned here.
+ */
+export async function provisionStudioSession(
+  request: APIRequestContext,
+  config: AppConfig,
+): Promise<LearnerIdentity> {
   const identity = await provisionLearnerSession(request, config);
   await accountSignInStudio({
     config,
     request,
     credentials: { emailOrUsername: identity.email, password: identity.password },
   });
-
-  const status = await fetchCourseCreatorStatus(request, config);
-  if (status !== 'granted') {
-    await accountGrantCourseCreator({ config, request, identity, ...options });
-  }
   return identity;
 }
 

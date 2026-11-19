@@ -37,6 +37,7 @@ export {
   provisionAuthorSession,
   provisionLearnerAccount,
   provisionLearnerSession,
+  provisionStudioSession,
   reauthenticateStudioAuthor,
 } from './provision';
 export { promptOperator } from './prompt';
