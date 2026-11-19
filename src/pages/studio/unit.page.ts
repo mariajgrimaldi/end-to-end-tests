@@ -6,6 +6,7 @@ import {
   componentTemplateOption,
   STUDIO_EDITOR_SELECTORS,
   STUDIO_UNIT_PAGE_SELECTORS,
+  TAG_DRAWER_SELECTORS,
   TIMEOUTS,
   type AppConfig,
 } from '../../config';
@@ -327,6 +328,31 @@ export class StudioUnitPage {
     return this.page
       .frameLocator(this.s.componentIframe)
       .locator(`div.xblock[data-usage-id="${usageKey}"]`);
+  }
+
+  /**
+   * A component's card header inside the unit's iframe, by its usage key: the
+   * block's title and, for a viewer allowed to act on it, its action area.
+   */
+  componentHeader(usageKey: string): Locator {
+    return this.page
+      .frameLocator(this.s.componentIframe)
+      .locator(`.xblock-header-primary[data-usage-id="${usageKey}"]`)
+      .first();
+  }
+
+  /** Opens a component's three-dot menu inside the unit's iframe. */
+  async openComponentMenu(usageKey: string): Promise<void> {
+    await this.componentHeader(usageKey).locator(this.s.componentActionsMenuButton).click();
+  }
+
+  /**
+   * Chooses "Manage Tags" in a component's open three-dot menu, which opens the
+   * tag drawer in this page. Waits for the drawer to render.
+   */
+  async chooseComponentManageTags(usageKey: string): Promise<void> {
+    await this.componentHeader(usageKey).locator(this.s.componentManageTagsItem).click();
+    await this.page.locator(TAG_DRAWER_SELECTORS.drawer).waitFor();
   }
 
   /**

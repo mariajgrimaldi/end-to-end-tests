@@ -71,6 +71,18 @@ export const STUDIO_UNIT_PAGE_SELECTORS = {
    */
   componentActionsMenuButton: 'button.show-actions-menu-button',
   componentCopyItem: 'a.copy-button',
+  /**
+   * The header's action area (Edit, Duplicate, the three-dot menu, …): the
+   * legacy wrapper renders it only for a viewer who may edit the component,
+   * manage its tags or rename it.
+   */
+  componentHeaderActions: '.header-actions',
+  /** The three-dot menu's "Manage Tags" item. */
+  componentManageTagsItem: 'a.manage-tags-button',
+  /** The header's "Edit" button, offered to a viewer who may edit the component. */
+  componentEditButton: 'button.edit-button',
+  /** The three-dot menu's "Duplicate" item. */
+  componentDuplicateItem: 'a.duplicate-button',
   /** The "Add component" tiles, one per offered block type, in API order. */
   addComponentButton: 'button.add-component-button',
   /**

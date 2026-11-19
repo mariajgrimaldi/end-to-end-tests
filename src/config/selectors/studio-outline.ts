@@ -16,8 +16,9 @@ export const STUDIO_OUTLINE_PAGE_SELECTORS = {
   expandCollapseAllButton: '[data-testid="expand-collapse-all-button"]',
   /**
    * "Reindex" in the outline header, rendered only for a user who may edit the
-   * course **and** gets a `reindex_link` (global staff, with courseware
-   * indexing on). Disabled while a reindex runs.
+   * course **and** gets a `reindex_link` (with courseware indexing on: global
+   * staff, or on a course under AuthZ a holder of `courses.publish_course_content`).
+   * Disabled while a reindex runs.
    */
   reindexButton: '[data-testid="course-reindex"]',
 
