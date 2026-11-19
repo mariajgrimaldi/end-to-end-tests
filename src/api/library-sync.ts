@@ -153,6 +153,26 @@ export async function listDownstreams(
   return page.results;
 }
 
+/**
+ * The course's library updates, summarized per library — what the course
+ * Libraries page reads for its update counts. Returned as the platform sends
+ * it: a list of per-library rows.
+ */
+export async function fetchDownstreamsSummary(
+  request: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+): Promise<readonly Readonly<Record<string, unknown>>[]> {
+  const response = await request.get(
+    `${studioOrigin(config)}${DOWNSTREAMS_PATH}${encodeURIComponent(courseKey)}/summary`,
+    { headers: STUDIO_JSON_ACCEPT },
+  );
+  return studioJson<readonly Readonly<Record<string, unknown>>[]>(
+    response,
+    `Reading the library update summary of ${courseKey}`,
+  );
+}
+
 /** Applies the library's latest published version to the course block ("Accept changes"). */
 export async function acceptSync(
   request: APIRequestContext,

@@ -29,6 +29,7 @@ export interface GroupConfiguration {
 interface RawGroupConfigurations {
   readonly all_group_configurations?: readonly GroupConfiguration[];
   readonly experiment_group_configurations?: readonly GroupConfiguration[];
+  readonly can_manage?: boolean;
 }
 
 export async function fetchGroupConfigurations(
@@ -44,6 +45,44 @@ export async function fetchGroupConfigurations(
     `Reading group configurations of ${courseKey}`,
   );
   return [...(raw.all_group_configurations ?? []), ...(raw.experiment_group_configurations ?? [])];
+}
+
+/**
+ * Whether the reader may change the course's group configurations, as the
+ * authoring MFE learns it (`can_manage`). Releases that check one permission
+ * for reads and writes do not send it: `undefined`.
+ */
+export async function fetchGroupConfigurationsCanManage(
+  request: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+): Promise<boolean | undefined> {
+  const response = await request.get(
+    `${studioOrigin(config)}${GROUP_CONFIGURATIONS_PATH}/${courseKey}`,
+  );
+  const raw = await studioJson<RawGroupConfigurations>(
+    response,
+    `Reading group configurations of ${courseKey}`,
+  );
+  return raw.can_manage;
+}
+
+/**
+ * Opens the group configurations page at its Studio URL, as a browser would
+ * (asking for HTML), without following the answer. Studio either redirects to
+ * the authoring MFE's page or, with `LEGACY_STUDIO_CONFIGURATIONS` on, renders
+ * its own page. Returns the status and, for a redirect, where it points.
+ */
+export async function openGroupConfigurationsPage(
+  request: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+): Promise<{ readonly status: number; readonly location: string | undefined }> {
+  const response = await request.get(
+    `${studioOrigin(config)}${GROUP_CONFIGURATIONS_WRITE_PATH}/${courseKey}`,
+    { headers: { Accept: 'text/html' }, maxRedirects: 0 },
+  );
+  return { status: response.status(), location: response.headers()['location'] };
 }
 
 /**

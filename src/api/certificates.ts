@@ -39,6 +39,11 @@ export interface CertificateConfiguration {
   readonly hasCertificateModes: boolean;
   /** LMS preview URL, when the platform offers one. */
   readonly certificateWebViewUrl: string | null;
+  /**
+   * Whether the reader may change certificates (`can_manage`). Releases that
+   * check only one permission for reads and writes do not send it: `undefined`.
+   */
+  readonly canManage: boolean | undefined;
 }
 
 interface RawCertificateConfiguration {
@@ -47,6 +52,7 @@ interface RawCertificateConfiguration {
   readonly course_modes?: readonly string[];
   readonly has_certificate_modes?: boolean;
   readonly certificate_web_view_url?: string | null;
+  readonly can_manage?: boolean;
 }
 
 export async function fetchCertificateConfiguration(
@@ -65,6 +71,7 @@ export async function fetchCertificateConfiguration(
     courseModes: raw.course_modes ?? [],
     hasCertificateModes: raw.has_certificate_modes ?? false,
     certificateWebViewUrl: raw.certificate_web_view_url ?? null,
+    canManage: raw.can_manage,
   };
 }
 

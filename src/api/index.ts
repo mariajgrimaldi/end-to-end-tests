@@ -208,6 +208,8 @@ export {
   GROUP_CONFIGURATIONS_WRITE_PATH,
   createContentGroups,
   fetchGroupConfigurations,
+  fetchGroupConfigurationsCanManage,
+  openGroupConfigurationsPage,
   type ContentGroup,
   type GroupConfiguration,
 } from './group-configurations';
@@ -388,6 +390,7 @@ export {
   acceptSync,
   declineSync,
   fetchDownstream,
+  fetchDownstreamsSummary,
   importLibraryContent,
   listDownstreams,
   type DownstreamLink,
@@ -710,3 +713,20 @@ export {
   type SupersetAuth,
   type SupersetUser,
 } from './superset';
+export {
+  PROCTORED_EXAM_SETTINGS_PATH,
+  PROCTORING_ERRORS_PATH,
+  fetchProctoredExamSettings,
+  fetchProctoringErrors,
+  updateProctoredExamSettings,
+  type ProctoredExamSettings,
+  type ProctoringErrors,
+} from './proctoring';
+export {
+  LINK_CHECK_PATH,
+  LINK_CHECK_STATUS_PATH,
+  fetchLinkCheckStatus,
+  startLinkCheck,
+  type LinkCheckStatus,
+} from './course-optimizer';
+export { GRADEBOOK_PATH, searchGradebook, type GradebookEntry } from './gradebook';

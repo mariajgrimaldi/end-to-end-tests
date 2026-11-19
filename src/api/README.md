@@ -134,6 +134,16 @@ Everything Studio-side goes through `studio-origin.ts` (`studioOrigin`,
   behind the Launch and Best-practices checklists — served by the Studio origin),
   `course-modes.ts` (LMS enrollment modes; `ensureCertificateBearingMode` adds the
   `honor` mode a course needs before the Certificates form renders — staff only).
+  The group configurations and certificate reads also return the reader's
+  `can_manage` (`fetchGroupConfigurationsCanManage`, `canManage`), which
+  releases with the read/write split send; `openGroupConfigurationsPage` opens
+  the legacy page URL without following its redirect.
+- `proctoring.ts` — proctored exam settings (`v1/proctored_exam_settings`,
+  GET/POST; the view validates the whole document, so a write sends back what
+  it read) and the Advanced Settings page's `v1/proctoring_errors` read.
+- `course-optimizer.ts` — the course optimizer's broken-link scan
+  (`startLinkCheck`, `fetchLinkCheckStatus`, `v0/link_check`): the views'
+  answers only, since the scan itself runs as a background task.
 - `xblock.ts` — the legacy `xblock_handler` client: `createXBlock`,
   `updateXBlock`, `publishXBlock`, `deleteXBlock` (for seeds that replace what
   an earlier seed built), and the reads (`fetchXBlockOutline`,
@@ -188,6 +198,10 @@ outcome").
   is driven through the dashboard and asserted on the response it returns. DRF views that accept the JWT, so the author's
   `page.request` drives them. A `400 "already running"` is a
   `TaskAlreadyRunningError`.
+- `gradebook.ts` — `searchGradebook`: the LMS gradebook API's list path
+  (`/api/grades/v1/gradebook/<key>/?username_contains=`), the request the
+  gradebook MFE makes when it searches by learner, and the path that prefetches
+  the listed users' course roles.
 - `certificate-generation-config.ts` — `ensureCertificateGenerationEnabled`: the
   platform-wide certificate switch, which has no REST API — only the LMS Django
   admin, session-auth, so it takes a fresh admin `loginSession` context.
@@ -209,7 +223,8 @@ outcome").
 - `library-sync.ts` — the course side of reuse: `importLibraryContent`
   (`POST /xblock/` with `library_content_key`; `category` is mandatory), the
   downstream link (`fetchDownstream`, `listDownstreams` — course key
-  URL-encoded) and `acceptSync` / `declineSync`.
+  URL-encoded), the per-library update summary (`fetchDownstreamsSummary`)
+  and `acceptSync` / `declineSync`.
 - `legacy-libraries.ts` — legacy `library-v1:` libraries (`createLegacyLibrary`,
   `addLegacyLibraryBlock`, `listLegacyLibraries`) and the modulestore migrator
   (`startMigration`, `fetchMigration` — `undefined` on the retrieve-404 race a
