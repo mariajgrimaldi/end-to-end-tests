@@ -276,6 +276,15 @@ export const CAPABILITIES = [
   // makes the regression visible as an undeclared capability rather than as a
   // permanently red case.
   'rbac-error-view-action',
+  // **Course roles get the access their permissions describe.** The fixes
+  // backported to `verawood` in openedx-authz#513 make Course Auditor and Course
+  // Editor read the settings their `view_*` permissions name (advanced settings,
+  // certificates, group configurations, library updates, proctoring) without
+  // being able to change them, open units, copy to the clipboard, use the
+  // course optimizer and tag content, and make platform-wide (`course-v1:*`)
+  // assignments work in the legacy compatibility layer. Releases without them
+  // answer 403 or 500. Declared where the fixes ship. Requires `rbac`.
+  'rbac-course-role-checks',
   // The **certificate web view renders** on an install with no marketing site.
   // On `master` `marketing_link()` no longer falls back to the LMS's own pages
   // (`MKTG_URL_LINK_MAP`), so the About link is unset, the view's footer
@@ -444,6 +453,7 @@ export const CAPABILITY_REQUIRES: Readonly<Partial<Record<Capability, Capability
   'content-libraries-v1-create': 'content-libraries-v1',
   'rbac-self-revoke-guard': 'rbac',
   'rbac-console-next': 'rbac',
+  'rbac-course-role-checks': 'rbac',
 };
 
 export function isCapability(value: string): value is Capability {

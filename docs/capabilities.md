@@ -127,6 +127,7 @@ profile. Each profile's column shows what that profile changes on top.
 | `rbac-console-next` | declared | — | — | — | — | — | |  |
 | `rbac-self-revoke-guard` | declared | — | — | — | — | — | |  |
 | `rbac-error-view-action` | — | declared | — | — | — | — | |  |
+| `rbac-course-role-checks` | declared | — | — | — | — | — | |  |
 | `certificate-web-view` | — | declared | declared | declared | declared | declared | |  |
 | `recommender-studio-settings` | declared | — | — | — | — | — | |  |
 | `outline-unhide-draft` | declared | — | — | — | — | — | |  |
@@ -226,7 +227,7 @@ missing one fails.
 | Capability | What it means | Tag | Known to support |
 | --- | --- | --- | --- |
 | `rbac` | Roles and permissions under openedx-authz: `/api/authz/v1/` and the Roles and Permissions console (the admin-console MFE at `ADMIN_CONSOLE_URL`). Course roles need `authz.enable_course_authoring` per course or org, which the specs set themselves. | `tests/rbac/`. | `main`, `verawood` (openedx-authz 1.23 and 1.21) |
-| `rbac-global` | AuthZ course authoring is on for the **whole site**. Never on by default: enabling it locks every unmigrated course's team out of Studio. | TC-00560's first entry point (Studio Home's console link). | not verified in CI: it needs a profile of its own, because it cannot share an install with the rest of the suite |
+| `rbac-global` | AuthZ course authoring is on for the **whole site**. Never on by default: enabling it locks every unmigrated course's team out of Studio. | TC-00560's first entry point (Studio Home's console link), and Studio Home for a platform-wide (`course-v1:*`) role holder (`tests/rbac/studio-authz/platform-wide-roles.spec.ts`, which also needs `rbac-course-role-checks`). | not verified in CI: it needs a profile of its own, because it cannot share an install with the rest of the suite |
 
 ### Release differences
 
@@ -239,6 +240,7 @@ permanently red case. Declare one where the behaviour is right.
 | `rbac-console-next` | The Roles and Permissions console of the release after `verawood` (`@openedx/frontend-app-admin-console` 1.0.0-alpha.13 and later, on openedx-authz 4.x). One capability for everything that console does differently, since it all ships together: Assign Role is a full-screen modal opened from the console, not the `/authz/assign-role` route (frontend-app-admin-console#283); the permission matrix offers only the scope types the viewer may see a team for (#268); its library half has one row per API permission (`verawood` renders 14 rows for 11, wg-build-test-release#609); Course Editor and Course Auditor are live instead of greyed "coming soon" (#209); and the user audit view is laid out like the Team Members table, with a greyed delete control on your own admin row (#255). Requires `rbac`. | How `AssignRoleWizard` opens (every wizard case), the both-halves setup of the permission-matrix cases, and the fidelity and live-roles halves of TC-00569 and the layout halves of TC-00565 and TC-00567. | `main` |
 | `rbac-self-revoke-guard` | The authz API refuses an admin removing its own admin role (`cannot_remove_own_admin_role`, openedx-authz ≥ 2.0.0, openedx-authz#543). `verawood` pins 1.23.0, which removes it (`RBAC-007`). Requires `rbac`. | The API half of TC-00567. | `main` |
 | `rbac-error-view-action` | The console's not-found view offers a working way back. On `main` the action does nothing (`RBAC-008`). | TC-00442. | `verawood` |
+| `rbac-course-role-checks` | Course roles get the access their permissions describe: Course Auditor and Course Editor read advanced settings, certificates, group configurations, library updates and proctoring settings, and change only those their role manages; they open units, copy to the clipboard, run the course optimizer and tag content as their permissions allow; and platform-wide (`course-v1:*`) assignments work in the legacy compatibility layer. These fixes are on `main` and are backported to `verawood` in openedx-authz#513; releases without them answer 403, 404 or 500 (`RBAC-019`). Requires `rbac`. | `tests/rbac/studio-authz/`: `read-only-settings`, `library-sync`, `unit-access`, `tagging`, `course-optimizer`, `reindex-link`, `platform-wide-roles` and `gradebook`, and the re-run case of `course-lifecycle`. | `main` |
 | `certificate-web-view` | The certificate web view renders on an install with no marketing site. On `main` it answers 500 (`CERT-002`). | The render half of TC-00033. | `verawood`, `ulmo`, `teak`, `sumac`, `redwood` |
 | `recommender-studio-settings` | The recommender's Studio editor shows the settings it saved (recommender-xblock ≥ 5.1.0). `verawood` pins 5.0.0 (`XBLOCK-002`). | TC-00132. | `main` |
 | `outline-unhide-draft` | Un-hiding a unit in the outline's Configure dialog saves a draft; only hiding auto-publishes (frontend-app-authoring#3284). `verawood` auto-publishes every save. | TC-00161's draft case. | `main` |
