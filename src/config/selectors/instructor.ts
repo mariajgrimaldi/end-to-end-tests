@@ -103,6 +103,18 @@ export const INSTRUCTOR_DASHBOARD_SELECTORS = {
   // ---- shell -------------------------------------------------------------
   /** The dashboard's content region; every tab renders inside it. */
   main: '#main-content', // page objects scope every tab anchor below under this
+  /**
+   * Shown instead of a tab's content when the user opens the tab's URL without
+   * its view permission ("You do not have access…", `AccessErrorAlert` with
+   * `errorType="forbidden"`). Only rendered where AuthZ is enabled for the course
+   * (openedx-authz#494 PRs).
+   */
+  accessDeniedAlert: '[role="alert"].alert-danger',
+  /**
+   * The view-only notice above a tab whose actions the user cannot run ("You have
+   * view-only access…", `PermissionAlert`). Only rendered where AuthZ is enabled.
+   */
+  viewOnlyAlert: '[role="alert"].alert-info',
   /** The tab navigation (a Paragon `Navbar`); its links are the tab ids' URLs. */
   tabNav: '#instructor-nav',
   /** The link of the tab currently shown. */
@@ -160,6 +172,15 @@ export const INSTRUCTOR_DASHBOARD_SELECTORS = {
   /** The beta-tester filter above the table. */
   betaTesterFilter: 'select[name="isBetaTester"]',
   rowBetaTesterMenuButton: 'button.btn-icon',
+  /**
+   * The tab header's action row ("+ Add Beta Testers", "+ Enroll Learners").
+   * The table rows' action rows hold only link and icon buttons, so the
+   * header's buttons are its direct `btn-primary` / `btn-outline-primary` children.
+   */
+  enrollmentsHeaderEnrollButton: '.pgn__action-row > button.btn-primary', // "+ Enroll Learners"
+  enrollmentsHeaderBetaTestersButton: '.pgn__action-row > button.btn-outline-primary', // "+ Add Beta Testers"
+  /** A table row's "Unenroll" link button. */
+  rowUnenrollButton: 'button.btn-link',
   /** The popover the row menu opens; its single item grants or removes the role. */
   rowMenuPopover: '.popover .dropdown-item',
 
@@ -195,6 +216,12 @@ export const INSTRUCTOR_DASHBOARD_SELECTORS = {
   /** Header: "View Gradebook" link, the overflow dropdown, and the Studio grading link. */
   gradebookLink: 'a.btn[href*="/gradebook/"]',
   studioGradingLink: 'a[target="_blank"][href*="/settings/grading"]',
+  /**
+   * The header's overflow toggle ("Grading Configuration and Settings", its
+   * `aria-label`), located without the gradebook link, which a role without
+   * `courses.view_gradebook` does not see.
+   */
+  gradingMenuToggle: '.pgn__action-row .pgn__dropdown-toggle-iconbutton',
 
   // ---- Date Extensions ---------------------------------------------------
   /** "+ Add Individual Extension" — the primary button beside the table controls. */
@@ -264,6 +291,11 @@ export const INSTRUCTOR_DASHBOARD_SELECTORS = {
   teamMemberRole: 'select',
   /** The modal's "Save" — its primary button (a plain button, not a submit). */
   teamMemberSave: 'button.btn-primary',
+  /**
+   * "Edit", the link button in a member row's "Actions" column. The column is
+   * rendered only for a user who may manage the course team.
+   */
+  teamMemberEditButton: 'button.btn-link',
 
   // ---- Special Exams -----------------------------------------------------
   /**
@@ -315,4 +347,28 @@ export const INSTRUCTOR_DASHBOARD_SELECTORS = {
   /** The selected cohort's "add learners" textarea and its "Add Learners" button. */
   cohortLearnersInput: 'textarea',
   cohortLearnersSubmit: 'button.mt-2.btn-primary',
+  /**
+   * "+ Add Cohort", the button in the cohort picker's row. Rendered only with
+   * `courses.manage_cohorts` where AuthZ is enabled.
+   */
+  cohortAddButton:
+    'div:has(> select[name="cohort"]) > button, div:has(> div > select[name="cohort"]) > button',
+  /**
+   * The gear icon button beside the "Cohorts" title that opens "Disable Cohorts".
+   * Rendered only with `courses.manage_cohorts` where AuthZ is enabled.
+   */
+  cohortsDisableButton: 'h3 ~ div > button.btn-icon',
+  /**
+   * The selected cohort's "Manage Learners" and "Settings" tabs (the Paragon
+   * `Tabs` with id `cohort-management-tabs`). "Manage Learners" is rendered only
+   * with `courses.manage_cohorts` where AuthZ is enabled.
+   */
+  cohortManageLearnersTab: '#cohort-management-tabs-tab-manage-learners',
+  cohortSettingsTab: '#cohort-management-tabs-tab-settings',
+  /**
+   * The collapsible "assign learners to cohorts by uploading a CSV file" section
+   * under the selected cohort. Rendered only with `courses.manage_cohorts` where
+   * AuthZ is enabled.
+   */
+  cohortCsvUpload: '.collapsible-csv',
 } as const;

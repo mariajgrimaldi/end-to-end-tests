@@ -1,4 +1,4 @@
-import type { Response } from '@playwright/test';
+import type { Locator, Response } from '@playwright/test';
 
 import { INSTRUCTOR_TAB_IDS } from '../../../config';
 import { InstructorDashboardPage } from './dashboard.page';
@@ -10,6 +10,53 @@ import { InstructorDashboardPage } from './dashboard.page';
  * spec reads the cohort back from that API.
  */
 export class InstructorCohortsPage extends InstructorDashboardPage {
+  /** The cohort picker, shown to everyone who may view cohorts once cohorts are on. */
+  get cohortPicker(): Locator {
+    return this.main.locator(this.s.cohortPicker);
+  }
+
+  /** "+ Add Cohort". */
+  get addCohortButton(): Locator {
+    return this.main.locator(this.s.cohortAddButton);
+  }
+
+  /** The gear button that opens "Disable Cohorts". */
+  get disableCohortsButton(): Locator {
+    return this.main.locator(this.s.cohortsDisableButton);
+  }
+
+  /** The selected cohort's "Manage Learners" tab. */
+  get manageLearnersTab(): Locator {
+    return this.main.locator(this.s.cohortManageLearnersTab);
+  }
+
+  /** The selected cohort's "Settings" tab. */
+  get cohortSettingsTab(): Locator {
+    return this.main.locator(this.s.cohortSettingsTab);
+  }
+
+  /** The selected cohort's CSV upload section. */
+  get csvUpload(): Locator {
+    return this.main.locator(this.s.cohortCsvUpload);
+  }
+
+  /**
+   * Opens the tab as a user whose permissions decide what it renders, and waits
+   * until it has settled on either the cohort picker (cohorts on and viewable)
+   * or the Access Denied alert. Returns which one it showed.
+   */
+  async openAsViewer(courseKey: string): Promise<'cohorts' | 'denied'> {
+    await this.goto(courseKey, INSTRUCTOR_TAB_IDS.cohorts);
+    await this.cohortPicker.or(this.accessDeniedAlert).first().waitFor();
+    return (await this.cohortPicker.count()) > 0 ? 'cohorts' : 'denied';
+  }
+
+  /** Shows one cohort by its id and waits for its card (its "Settings" tab). */
+  async showCohortCard(cohortId: number): Promise<void> {
+    await this.showCohort(cohortId);
+    await this.cohortSettingsTab.waitFor();
+  }
+
   async gotoTab(courseKey: string): Promise<void> {
     await this.waitForApi({ method: 'GET', urlIncludes: '/api/cohorts/v1/settings/' }, () =>
       this.goto(courseKey, INSTRUCTOR_TAB_IDS.cohorts),

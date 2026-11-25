@@ -190,3 +190,48 @@ export async function enableCohortsV1(
     { data: { is_cohorted: true } },
   );
 }
+
+/**
+ * The URLs of every cohort endpoint the AuthZ cases probe: the v1 cohorts API
+ * the Cohorts tab calls, the CSV upload (`CohortCSV`), and the LMS cohort
+ * settings view Studio reads and writes (`course_cohort_settings_handler`,
+ * session-authenticated, `404` for a user without access).
+ */
+export function cohortApiUrls(config: AppConfig, courseKey: string) {
+  const cohorts = cohortsV1Base(config, courseKey);
+  return {
+    list: `${cohorts}/?page_size=100`,
+    create: `${cohorts}/`,
+    users: (cohortId: number) => `${cohorts}/${cohortId}/users/`,
+    user: (cohortId: number, username: string) =>
+      `${cohorts}/${cohortId}/users/${encodeURIComponent(username)}`,
+    csvUpload: `${config.baseUrls.lms}/api/cohorts/v1/courses/${courseKey}/users`,
+    studioSettings: `${cohortsBase(config, courseKey)}/settings`,
+  } as const;
+}
+
+/** Adds learners (usernames or e-mails) to a cohort through the v1 API, as the Cohorts tab does. */
+export async function addToCohortV1(
+  request: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+  cohortId: number,
+  users: readonly string[],
+): Promise<void> {
+  const url = cohortApiUrls(config, courseKey).users(cohortId);
+  const result = await cohortWrite<{ added?: unknown[] }>(
+    request,
+    config,
+    'POST',
+    url,
+    `Adding ${users.join(', ')} to cohort ${cohortId}`,
+    { data: { users } },
+  );
+  if ((result.added ?? []).length !== users.length) {
+    throw new ApiError(`Not every learner was added to cohort ${cohortId}.`, {
+      status: 200,
+      url,
+      body: JSON.stringify(result),
+    });
+  }
+}

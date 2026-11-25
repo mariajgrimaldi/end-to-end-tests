@@ -1,4 +1,4 @@
-import type { Response } from '@playwright/test';
+import type { Locator, Response } from '@playwright/test';
 
 import { INSTRUCTOR_TAB_IDS } from '../../../config';
 import type { CourseTeamRoleV2 } from '../../../api';
@@ -14,6 +14,16 @@ export class InstructorCourseTeamPage extends InstructorDashboardPage {
     await this.waitForApi({ method: 'GET', urlIncludes: '/team?' }, () =>
       this.goto(courseKey, INSTRUCTOR_TAB_IDS.courseTeam),
     );
+  }
+
+  /** "Add Team Member", rendered only for a user who may manage the course team. */
+  addMemberButton(): Locator {
+    return this.main.locator(this.s.courseTeamAddButton);
+  }
+
+  /** The "Edit" button of a member's row, in the "Actions" column. */
+  editButtonFor(username: string): Locator {
+    return this.rowFor(username).locator(this.s.teamMemberEditButton);
   }
 
   /** "Add Team Member" → identifiers and a role (by its key) → submit. */

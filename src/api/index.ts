@@ -102,6 +102,8 @@ export {
 } from './xblock';
 export {
   addToCohort,
+  addToCohortV1,
+  cohortApiUrls,
   createCohort,
   createCohortV1,
   enableCohorts,

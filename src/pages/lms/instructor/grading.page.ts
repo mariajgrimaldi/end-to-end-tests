@@ -158,6 +158,47 @@ export class InstructorGradingPage extends InstructorDashboardPage {
     await this.dialog.waitFor();
   }
 
+  /** The "Single Learner" / "All Learners" toggle group, shown with the learner tools. */
+  get scopeGroup(): Locator {
+    return this.main.locator(this.s.gradingScopeGroup);
+  }
+
+  /** The action cards of the scope shown (five for Single Learner, three for All Learners). */
+  get actionCards(): Locator {
+    return this.main.locator(this.s.actionCard);
+  }
+
+  /** The header's overflow toggle, whether or not the gradebook link is shown. */
+  get gradingMenuToggle(): Locator {
+    return this.main.locator(this.s.gradingMenuToggle);
+  }
+
+  /**
+   * Waits until the tab has resolved the user's permissions: the learner tools,
+   * the view-only alert or the Access Denied alert is shown.
+   */
+  async waitForPermissions(): Promise<void> {
+    await this.scopeGroup.or(this.viewOnlyAlert).or(this.accessDeniedAlert).first().waitFor();
+  }
+
+  /**
+   * Switches the learner tools to "All Learners". Does nothing when the tab shows
+   * no learner tools; call it after {@link waitForPermissions}.
+   */
+  async showAllLearnersTools(): Promise<void> {
+    if ((await this.scopeGroup.count()) > 0) await this.selectScope('all');
+  }
+
+  /**
+   * Opens the header's overflow menu. Does nothing when the tab shows no menu;
+   * call it after {@link waitForPermissions}.
+   */
+  async openGradingMenu(): Promise<void> {
+    if ((await this.gradingMenuToggle.count()) === 0) return;
+    await this.gradingMenuToggle.click();
+    await this.page.locator(this.s.openDropdownMenu).waitFor();
+  }
+
   /** The overflow dropdown's toggle in the header row beside "View Gradebook". */
   private gradingOverflowToggle(): Locator {
     return this.gradebookLink.locator('..').locator('button');

@@ -59,6 +59,11 @@ export class InstructorDateExtensionsPage extends InstructorDashboardPage {
     return response;
   }
 
+  /** The "Reset" button of the learner's row, rendered only for a user who can manage extensions. */
+  resetButtonFor(username: string): Locator {
+    return this.rowFor(username).locator(this.s.rowResetExtensionButton);
+  }
+
   /** The row's "Reset" → confirm → legacy `reset_due_date`. */
   async resetExtension(username: string): Promise<Response> {
     await this.rowFor(username).locator(this.s.rowResetExtensionButton).click();

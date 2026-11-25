@@ -46,6 +46,36 @@ export class InstructorEnrollmentsPage extends InstructorDashboardPage {
     await this.main.locator(this.s.dataTable).waitFor();
   }
 
+  /** The enrollment table, shown only with `courses.view_enrollments` where AuthZ is on. */
+  get table(): Locator {
+    return this.main.locator(this.s.dataTable);
+  }
+
+  /** The header's "+ Enroll Learners" button. */
+  get enrollLearnersButton(): Locator {
+    return this.main.locator(this.s.enrollmentsHeaderEnrollButton);
+  }
+
+  /** The header's "+ Add Beta Testers" button. */
+  get addBetaTestersButton(): Locator {
+    return this.main.locator(this.s.enrollmentsHeaderBetaTestersButton);
+  }
+
+  /** The header's overflow menu ("Check Enrollment Status", "Unenroll Learners"). */
+  get headerMenu(): Locator {
+    return this.main.locator(this.s.checkEnrollmentStatusMenu);
+  }
+
+  /** The "Unenroll" link of a learner's row. */
+  rowUnenrollButton(username: string): Locator {
+    return this.rowFor(username).locator(this.s.rowUnenrollButton);
+  }
+
+  /** The beta tester menu of a learner's row. */
+  rowBetaTesterMenu(username: string): Locator {
+    return this.rowFor(username).locator(this.s.rowBetaTesterMenuButton);
+  }
+
   private async openModal(button: Locator, submitUrlFragment: string): Promise<EnrollmentModal> {
     await button.click();
     await this.dialog.waitFor();

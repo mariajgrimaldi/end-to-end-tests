@@ -30,6 +30,10 @@ export class InstructorDashboardPage {
   readonly activeTabLink: Locator;
   readonly dialog: Locator;
   readonly pendingTasks: Locator;
+  /** The tab's Access Denied alert, in place of its content. */
+  readonly accessDeniedAlert: Locator;
+  /** The view-only notice above a tab's content. */
+  readonly viewOnlyAlert: Locator;
 
   constructor(
     protected readonly page: Page,
@@ -40,6 +44,8 @@ export class InstructorDashboardPage {
     this.activeTabLink = page.locator(this.s.activeTabLink);
     this.dialog = page.locator(this.s.dialog);
     this.pendingTasks = page.locator(this.s.pendingTasks);
+    this.accessDeniedAlert = this.main.locator(this.s.accessDeniedAlert);
+    this.viewOnlyAlert = this.main.locator(this.s.viewOnlyAlert);
   }
 
   url(courseKey: string, tabId?: InstructorTabId): string {
