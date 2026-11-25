@@ -33,7 +33,7 @@ export const DASHBOARD_AUTHZ_TAGS: string[] = [
 ];
 
 /** How a role is put in place, by the actor that can do it. */
-type RoleSetup =
+export type RoleSetup =
   | { readonly kind: 'globalStaff' }
   | { readonly kind: 'enrollment' }
   | { readonly kind: 'courseTeam'; readonly roles: readonly CourseTeamRoleV2[] }
@@ -69,6 +69,11 @@ const SETUP: Readonly<Record<MatrixRole, RoleSetup>> = {
   orgWideCourseAdmin: { kind: 'authz', role: 'course_admin', scope: 'org' },
   orgWideCourseStaff: { kind: 'authz', role: 'course_staff', scope: 'org' },
 };
+
+/** How `role` is put in place, for a case that grants several roles on one course. */
+export function roleSetupOf(role: MatrixRole): RoleSetup {
+  return SETUP[role];
+}
 
 /** Whether a row needs a course in an organization of its own. */
 export function needsOwnOrg(row: MatrixRow): boolean {

@@ -262,6 +262,16 @@ export function enrollmentsProbe(
   return () => actor.get(url, { headers: { Accept: 'application/json' } });
 }
 
+/** The course team list of the Course Team tab (`GET …/team`, action F), as a probe. */
+export function courseTeamListProbe(
+  actor: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+): () => Promise<APIResponse> {
+  const url = `${instructorApiBase(config, courseKey)}/team`;
+  return () => actor.get(url, { headers: { Accept: 'application/json' } });
+}
+
 /**
  * Enrolls or unenrolls `learner` (`POST …/enrollments/modify`, action D) without
  * e-mailing them, as a probe.
