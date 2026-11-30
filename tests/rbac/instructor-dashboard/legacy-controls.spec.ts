@@ -10,8 +10,8 @@ import { InstructorDateExtensionsPage } from '../../../src/pages/lms/instructor/
 import { InstructorEnrollmentsPage } from '../../../src/pages/lms/instructor/enrollments.page';
 import { InstructorGradingPage } from '../../../src/pages/lms/instructor/grading.page';
 import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
-import { migrationCourse, newOrgName } from '../transition/helpers';
-import { addCaseContent, dateExtensionProbes } from './case-setup';
+import { newOrgName } from '../transition/helpers';
+import { addLearnerContent, dateExtensionProbes, sharedCaseCourse } from './case-setup';
 import { DASHBOARD_AUTHZ_TAGS, needsOwnOrg, setUpRow, tearDownRow } from './helpers';
 import { rowName, rowsFor, type ActionId, type AuthzTab, type MatrixRow } from './role-matrix';
 
@@ -24,8 +24,8 @@ import { rowName, rowsFor, type ActionId, type AuthzTab, type MatrixRow } from '
  * `authz_enabled`. With the flag off, frontend-base's `usePermissions` makes no
  * request and resolves every permission to true, so the MFE renders the
  * controls of MFE `main` and the backend alone decides what each request may
- * do. Each case puts one legacy-path row on a course of its own, opens one tab
- * the matrix offers it, and finds the controls of one action of that tab
+ * do. Each case puts one legacy-path row on the course that row's cases share
+ * in the worker, opens one tab the matrix offers it, and finds the controls of one action of that tab
  * rendered, so every action gets its own pass or fail. A row may see a control
  * whose request the backend refuses on this path, such as the Staff role's
  * beta tester controls (E) and All Learners cards (J), as on MFE `main`.
@@ -115,28 +115,33 @@ interface LegacyCase {
 }
 
 /**
- * Creates the case's course and adds what each tab the row is offered needs
- * before its controls render: an enrolled learner, cohorts on with one cohort,
- * an extension of a graded subsection to reset, and a team member other than
- * the actor. All of it is written by the worker author before the row is set up.
+ * Takes the row's shared course and adds this test's part of what each tab the
+ * row is offered needs before its controls render. The course, with cohorts on
+ * and the graded subsection, is built once per row by `sharedCaseCourse`, so the
+ * capability tests of one row read the same course. Each test still enrolls its
+ * own learner, extends that learner's due date, puts the learner in a cohort of
+ * its own and adds a team member other than its actor, since the learner and
+ * the actor are fresh accounts per test. `testId` keeps the cohort name apart
+ * from the other tests on the same course. All of it is written by the worker
+ * author before the row is set up.
  */
 async function prepareCase(
   author: APIRequestContext,
   config: AppConfig,
   row: MatrixRow,
   slot: string,
+  testId: string,
   newLearner: () => Promise<StudioLearner>,
 ): Promise<LegacyCase> {
   const sees = (tab: AuthzTab): boolean => (row.tabs ?? []).includes(tab);
   const org = orgFor(row, slot);
-  const courseKey = await migrationCourse(author, config, getRunId(), slot, org);
-  const learner = await newLearner();
-  const { username } = learner.identity;
-  const content = await addCaseContent(author, config, courseKey, slot, {
-    learner,
+  const { courseKey, content: course } = await sharedCaseCourse(author, config, slot, org, {
     gradedProblem: sees(INSTRUCTOR_TAB_IDS.dateExtensions),
     cohorts: sees(INSTRUCTOR_TAB_IDS.cohorts),
   });
+  const learner = await newLearner();
+  const { username } = learner.identity;
+  const content = await addLearnerContent(learner, config, courseKey, course);
   if (content.graded !== undefined) {
     const { subsectionKey } = content.graded;
     const seeded = await dateExtensionProbes(
@@ -155,7 +160,7 @@ async function prepareCase(
   let cohortId: number | undefined;
   if (sees(INSTRUCTOR_TAB_IDS.cohorts)) {
     const cohort = await createCohortV1(author, config, courseKey, {
-      name: `E2E cohort ${slot}`,
+      name: `E2E cohort ${testId}`,
       assignmentType: 'manual',
     });
     await addToCohortV1(author, config, courseKey, cohort.id, [username]);
@@ -423,9 +428,16 @@ test.describe(
             testInfo,
           ) => {
             void studioAuthorSession;
-            const slot = `LU${index}${letters}W${testInfo.parallelIndex}R${testInfo.retry}`;
+            const slot = `LU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
             await resyncStudioAuthor();
-            const testCase = await prepareCase(page.request, config, row, slot, newLearner);
+            const testCase = await prepareCase(
+              page.request,
+              config,
+              row,
+              slot,
+              `${slot}${letters}`,
+              newLearner,
+            );
             const { courseKey } = testCase;
             const actor = roundTripLearner;
             const ctx = {

@@ -12,9 +12,9 @@ import { isEnrolled, listEnrollments, type EnrollmentModifyResult } from '../../
 import { InstructorCourseInfoPage } from '../../../src/pages/lms/instructor/course-info.page';
 import { InstructorEnrollmentsPage } from '../../../src/pages/lms/instructor/enrollments.page';
 import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
-import { migrationCourse, newOrgName } from '../transition/helpers';
+import { newOrgName } from '../transition/helpers';
 import {
-  addCaseContent,
+  addLearnerContent,
   betaTesterModifyProbe,
   enrollmentModifyProbe,
   enrollmentsProbe,
@@ -22,6 +22,7 @@ import {
   outcomeOf,
   readActions,
   readCourseInfo,
+  sharedCaseCourse,
   type CaseLearner,
 } from './case-setup';
 import { DASHBOARD_AUTHZ_TAGS, needsOwnOrg, setUpRow, tearDownRow } from './helpers';
@@ -35,8 +36,9 @@ import { behavesAsLegacy, rowName, rowsFor, type ActionId, type MatrixRow } from
  * endpoints to `courses.view_enrollments`, `courses.enroll_learners`,
  * `courses.unenroll_learners` and, for beta testers, `courses.manage_course_team`.
  *
- * Each case puts one actor in one role on a course of its own, which holds one
- * enrolled learner the actions target, and checks one capability of that role:
+ * Each case puts one actor in one role on a course its row shares with the
+ * row's other capability tests in the worker, enrolls one learner of its own
+ * the actions target, and checks one capability of that role:
  * one action of the matrix, or A and B together, which one request answers. A
  * difference on one capability then leaves the result of the others visible.
  * The UI cases run on the AuthZ path only, where the MFE reads the actor's
@@ -263,13 +265,18 @@ for (const path of ['legacy', 'authz'] as const) {
               testInfo,
             ) => {
               void studioAuthorSession;
-              const letters = capability.actions.join('');
-              const slot = `E${path[0]}${letters}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+              const slot = `E${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
               const org = orgFor(row, slot);
               await resyncStudioAuthor();
-              const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
+              const { courseKey, content } = await sharedCaseCourse(
+                page.request,
+                config,
+                slot,
+                org,
+                {},
+              );
               const learner = await newLearner();
-              await addCaseContent(page.request, config, courseKey, slot, { learner });
+              await addLearnerContent(learner, config, courseKey, content);
               const actor = roundTripLearner;
               const ctx = {
                 config,
@@ -429,12 +436,18 @@ test.describe(
               testInfo,
             ) => {
               void studioAuthorSession;
-              const slot = `EU${capability.action}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+              const slot = `EUa${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
               const org = orgFor(row, slot);
               await resyncStudioAuthor();
-              const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
+              const { courseKey, content } = await sharedCaseCourse(
+                page.request,
+                config,
+                slot,
+                org,
+                {},
+              );
               const learner = await newLearner();
-              await addCaseContent(page.request, config, courseKey, slot, { learner });
+              await addLearnerContent(learner, config, courseKey, content);
               const actor = roundTripLearner;
               const ctx = {
                 config,

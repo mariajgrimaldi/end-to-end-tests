@@ -5,7 +5,8 @@ import { TIMEOUTS, getRunId, type AppConfig } from '../../../src/config';
 import { ApiError, fetchInstructorCourse } from '../../../src/api';
 import { InstructorDashboardPage } from '../../../src/pages/lms/instructor/dashboard.page';
 import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
-import { migrationCourse, newOrgName } from '../transition/helpers';
+import { newOrgName } from '../transition/helpers';
+import { sharedCaseCourse } from './case-setup';
 import { DASHBOARD_AUTHZ_TAGS, needsOwnOrg, setUpRow, tearDownRow } from './helpers';
 import {
   AUTHZ_TABS,
@@ -24,11 +25,13 @@ import {
  *
  * Each row gets one test for opening the dashboard (A) and, when it may open
  * it, one test per AuthZ tab, so a tab that moves does not hide the result of
- * the others. Each case puts one actor in one role on a course of its own, so
- * the course override, the role and the migration it may trigger touch nothing
- * else. Tabs outside the six (Data Downloads, Certificates, Open Responses, Bulk
- * Email, Special Exams) keep their legacy rules on both paths and are only
- * covered by the A test's check that the nav renders exactly the model's tabs.
+ * the others. Each case puts a fresh actor in one role on the course its row
+ * shares in the worker, and removes the course override and any role that
+ * reaches beyond the course when it ends, so the next case of the row starts
+ * from the same course state. Tabs outside the six (Data Downloads,
+ * Certificates, Open Responses, Bulk Email, Special Exams) keep their legacy
+ * rules on both paths and are only covered by the A test's check that the nav
+ * renders exactly the model's tabs.
  */
 
 /** The fixtures every case needs to build its course and put its actor in the row's role. */
@@ -42,9 +45,10 @@ interface CaseFixtures {
 }
 
 /**
- * Creates the case's own course, puts the actor in the row's role on it, runs
- * `check` and always removes the role again, so every test of this file shares
- * one setup and each test stays independent of the others.
+ * Gets the course the row's cases share in this worker, puts the actor in the
+ * row's role on it, runs `check` and always removes the role again. Sharing the
+ * course saves creating one per case, and the fresh actor and the teardown keep
+ * each case independent of the others.
  */
 async function inRowCourse(
   fixtures: CaseFixtures,
@@ -55,7 +59,7 @@ async function inRowCourse(
   const { page, config, adminLms, authzMigrationMode, resyncStudioAuthor } = fixtures;
   const org = orgFor(row, slot);
   await resyncStudioAuthor();
-  const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
+  const { courseKey } = await sharedCaseCourse(page.request, config, slot, org, {});
   const actor = fixtures.roundTripLearner;
   const ctx = {
     config,
@@ -150,20 +154,6 @@ function modeOf(probe: MigrationModeProbe | undefined): MigrationMode {
 }
 
 /**
- * A short, unique code for each tab, used in a case's slot instead of the full
- * tab id: the slot ends up in an organization short name, which is capped at 30
- * characters, and a full tab id would push the worker and retry suffix past it.
- */
-const TAB_SLOT_CODE: Readonly<Record<AuthzTab, string>> = {
-  course_info: 'CI',
-  enrollments: 'EN',
-  course_team: 'CT',
-  grading: 'GR',
-  date_extensions: 'DE',
-  cohorts: 'CO',
-};
-
-/**
  * The end of a case's title: on the AuthZ path, a row whose result is its
  * role's result on `master` says so, so the report does not read it as an AuthZ
  * decision. Every AuthZ tab is migrated, like A, so the tab tests pass A.
@@ -217,7 +207,7 @@ for (const path of ['legacy', 'authz'] as const) {
             testInfo,
           ) => {
             void studioAuthorSession;
-            const slot = `D${path[0]}${index}AW${testInfo.parallelIndex}R${testInfo.retry}`;
+            const slot = `D${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
             const fixtures = {
               page,
               config,
@@ -256,7 +246,7 @@ for (const path of ['legacy', 'authz'] as const) {
               testInfo,
             ) => {
               void studioAuthorSession;
-              const slot = `D${path[0]}${index}${TAB_SLOT_CODE[tab]}W${testInfo.parallelIndex}R${testInfo.retry}`;
+              const slot = `D${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
               const fixtures = {
                 page,
                 config,
@@ -321,7 +311,7 @@ test.describe('Instructor dashboard hidden tabs', { tag: [...DASHBOARD_AUTHZ_TAG
         testInfo,
       ) => {
         void studioAuthorSession;
-        const slot = `DH${index}${TAB_SLOT_CODE[tab]}W${testInfo.parallelIndex}R${testInfo.retry}`;
+        const slot = `DH${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
         const fixtures = {
           page,
           config,

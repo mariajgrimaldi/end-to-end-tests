@@ -1,6 +1,6 @@
 import type { APIRequestContext, APIResponse } from '@playwright/test';
 
-import type { AppConfig } from '../../../src/config';
+import { getRunId, type AppConfig } from '../../../src/config';
 import {
   CSRF_HEADER,
   buildSection,
@@ -16,6 +16,7 @@ import {
   type AuthoredSection,
 } from '../../../src/api';
 import { submitProblem } from '../../../src/steps';
+import { migrationCourse } from '../transition/helpers';
 import { ACTION_IDS, type ActionId, type MatrixRow } from './role-matrix';
 
 /**
@@ -65,6 +66,66 @@ export interface CaseCourseContent {
 /** A week out: what the extension cases extend, harmless for the others. */
 const DUE_IN_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** What {@link addCourseContent} adds to a course, apart from the learner. */
+export type CourseContentOptions = Omit<CaseContent, 'learner'>;
+
+/** What {@link addCourseContent} built: the graded subsection, without any learner's answer. */
+export interface SharedCourseContent {
+  readonly graded?: CaseCourseContent['graded'];
+}
+
+/**
+ * Adds the learner-independent part of a case's content to a course, as the
+ * worker author: cohorts on, the entrance exam, and the graded subsection with
+ * its due date. The capability tests of one role share this part.
+ */
+export async function addCourseContent(
+  author: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+  label: string,
+  options: CourseContentOptions,
+): Promise<SharedCourseContent> {
+  if (options.cohorts) await enableCohorts(author, config, courseKey);
+  if (options.entranceExam) {
+    // `update_course_details` creates the exam only for the string 'true'.
+    await updateCourseDetails(author, config, courseKey, {
+      entrance_exam_enabled: 'true',
+      entrance_exam_minimum_score_pct: '50',
+    });
+  }
+  if (!options.gradedProblem) return {};
+
+  const section = await buildSection(author, config, courseKey, `${label} graded`, {
+    subsections: [{ gradedAs: 'Homework', units: [{ blocks: ['multiplechoiceresponse'] }] }],
+    publish: true,
+  });
+  const { subsectionKey, problem } = firstProblem(section);
+  const due = new Date(Date.now() + DUE_IN_MS).toISOString();
+  await updateXBlock(author, config, subsectionKey, { metadata: { due } });
+  return { graded: { section, subsectionKey, problem, due } };
+}
+
+/**
+ * Adds one test's learner to a course built by {@link addCourseContent}: the
+ * enrollment, and a wrong answer to the graded problem when the course has one.
+ * Call it before `setUpRow`, so that on an automatic target the enrollment and
+ * the submission exist when the flag is turned on.
+ */
+export async function addLearnerContent(
+  learner: CaseLearner,
+  config: AppConfig,
+  courseKey: string,
+  course: SharedCourseContent,
+): Promise<CaseCourseContent> {
+  await enrollInCourseViaApi(learner.request, config, courseKey);
+  if (course.graded === undefined) return { learner };
+  const { subsectionKey, problem } = course.graded;
+  await primeCoursewareForLearner(learner.request, config, subsectionKey);
+  await submitProblem(learner.request, config, courseKey, problem, problem.incorrect);
+  return { learner, graded: course.graded };
+}
+
 /**
  * Adds a case's content to the course it created with `migrationCourse`, as the
  * worker author. Call it before `setUpRow`, so that on an automatic target the
@@ -77,31 +138,61 @@ export async function addCaseContent(
   label: string,
   content: CaseContent,
 ): Promise<CaseCourseContent> {
-  const { learner } = content;
-  if (content.gradedProblem && learner === undefined) {
+  const { learner, ...options } = content;
+  if (options.gradedProblem && learner === undefined) {
     throw new Error('A graded problem needs a learner to answer it.');
   }
-  if (content.cohorts) await enableCohorts(author, config, courseKey);
-  if (content.entranceExam) {
-    // `update_course_details` creates the exam only for the string 'true'.
-    await updateCourseDetails(author, config, courseKey, {
-      entrance_exam_enabled: 'true',
-      entrance_exam_minimum_score_pct: '50',
-    });
-  }
-  if (learner !== undefined) await enrollInCourseViaApi(learner.request, config, courseKey);
-  if (!content.gradedProblem || learner === undefined) return { learner };
+  const course = await addCourseContent(author, config, courseKey, label, options);
+  if (learner === undefined) return {};
+  return addLearnerContent(learner, config, courseKey, course);
+}
 
-  const section = await buildSection(author, config, courseKey, `${label} graded`, {
-    subsections: [{ gradedAs: 'Homework', units: [{ blocks: ['multiplechoiceresponse'] }] }],
-    publish: true,
+/**
+ * One value per key for the life of the worker process. Playwright runs each
+ * worker in its own process and starts a new one after a failure, so the cache
+ * never crosses workers, and a retry builds again. A build that fails is
+ * dropped, so the next test that needs it builds it again.
+ */
+const workerCache = new Map<string, Promise<unknown>>();
+
+function oncePerWorker<T>(key: string, build: () => Promise<T>): Promise<T> {
+  const cached = workerCache.get(key);
+  if (cached !== undefined) return cached as Promise<T>;
+  const built = build().catch((error: unknown) => {
+    workerCache.delete(key);
+    throw error;
   });
-  const { subsectionKey, problem } = firstProblem(section);
-  const due = new Date(Date.now() + DUE_IN_MS).toISOString();
-  await updateXBlock(author, config, subsectionKey, { metadata: { due } });
-  await primeCoursewareForLearner(learner.request, config, subsectionKey);
-  await submitProblem(learner.request, config, courseKey, problem, problem.incorrect);
-  return { learner, graded: { section, subsectionKey, problem, due } };
+  workerCache.set(key, built);
+  return built;
+}
+
+/** A course the capability tests of one role share, and the content built in it. */
+export interface SharedCaseCourse {
+  readonly courseKey: string;
+  readonly content: SharedCourseContent;
+}
+
+/**
+ * The course the capability tests of one role share in this worker: the first
+ * test that asks for `slot` creates it with `migrationCourse` and adds the
+ * learner-independent content, and the others reuse it. Each test still adds
+ * its own learner with {@link addLearnerContent} and sets up its own actor,
+ * since both are fresh accounts per test. `slot` must name one call site and
+ * one row, with the worker and retry in it, and the same call site must always
+ * pass the same `org` and `options`.
+ */
+export function sharedCaseCourse(
+  author: APIRequestContext,
+  config: AppConfig,
+  slot: string,
+  org: string | undefined,
+  options: CourseContentOptions,
+): Promise<SharedCaseCourse> {
+  return oncePerWorker(`case-course:${slot}`, async () => {
+    const courseKey = await migrationCourse(author, config, getRunId(), slot, org);
+    const content = await addCourseContent(author, config, courseKey, slot, options);
+    return { courseKey, content };
+  });
 }
 
 /**

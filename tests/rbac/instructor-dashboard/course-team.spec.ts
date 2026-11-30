@@ -13,11 +13,12 @@ import {
 import { InstructorCourseTeamPage } from '../../../src/pages/lms/instructor/course-team.page';
 import { issue, knownGap } from '../../../src/reporting';
 import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
-import { migrationCourse, newOrgName } from '../transition/helpers';
+import { newOrgName } from '../transition/helpers';
 import {
   expectedOutcomes,
   outcomeOf,
   readActions,
+  sharedCaseCourse,
   type ActionProbes,
   type CaseLearner,
 } from './case-setup';
@@ -41,8 +42,9 @@ import {
  * The Course Team tab per role and path (FR-4 of the openedx-authz#485 e2e spec;
  * actions F, G and H of the role matrix).
  *
- * Each case puts one actor in one role on a course of its own and checks one
- * action, so a difference on one action does not hide the result of the others.
+ * Each case puts a fresh actor in one role on the course its row shares in the
+ * worker and checks one action, so a difference on one action does not hide the
+ * result of the others.
  * The API cases act on a fresh `newLearner()` account: one lists the team (F),
  * one adds the account to the `staff` course role and removes it again (G), and
  * one does the same with the `Moderator` forum role (H). Removals go through the
@@ -128,10 +130,13 @@ function modeTags(row: MatrixRow): string[] {
 }
 
 /**
- * Creates the case's course (in an organization of its own when the row's role
- * reaches a whole organization), runs `before` as the author while the course
- * still has its legacy roles, puts the actor in the row's role, runs `body`, and
- * tears the row down.
+ * Gets the course the row's cases share in this worker (in an organization of
+ * its own when the row's role reaches a whole organization), runs `before` as
+ * the author while the course still has its legacy roles, puts the actor in the
+ * row's role, runs `body`, and tears the row down. Sharing the course saves
+ * creating one per case. Each case acts on its own fresh accounts, and the
+ * teardown turns the course override off again, so the next case of the row
+ * starts from the same course state.
  */
 async function withRowCourse(
   fixtures: CaseFixtures,
@@ -144,7 +149,7 @@ async function withRowCourse(
     fixtures;
   const org = needsOwnOrg(row) ? newOrgName(getRunId(), slot) : undefined;
   await resyncStudioAuthor();
-  const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
+  const { courseKey } = await sharedCaseCourse(page.request, config, slot, org, {});
   if (before !== undefined) await before(courseKey);
   const ctx: RowSetupContext = {
     config,
@@ -264,7 +269,7 @@ for (const path of ['legacy', 'authz'] as const) {
             ) => {
               test.fail(gap !== undefined, `${gap}: ${FORUM_ROLE_GAP_ISSUE}`);
               void studioAuthorSession;
-              const slot = `CT${path[0]}${action}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+              const slot = `CT${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
               const target = await newLearner();
               const fixtures = {
                 page,
@@ -436,7 +441,7 @@ test.describe(
             testInfo,
           ) => {
             void studioAuthorSession;
-            const slot = `CTU${controls.actions[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+            const slot = `CTU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
             const member = (await newLearner()).identity.username;
             const fixtures = {
               page,

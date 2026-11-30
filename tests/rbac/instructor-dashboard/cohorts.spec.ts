@@ -12,11 +12,12 @@ import {
 } from '../../../src/api';
 import { InstructorCohortsPage } from '../../../src/pages/lms/instructor/cohorts.page';
 import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
-import { migrationCourse, newOrgName } from '../transition/helpers';
+import { newOrgName } from '../transition/helpers';
 import {
-  addCaseContent,
+  addLearnerContent,
   expectedOutcomes,
   readActions,
+  sharedCaseCourse,
   type ActionOutcome,
   type CaseLearner,
 } from './case-setup';
@@ -35,8 +36,9 @@ import { behavesAsLegacy, rowName, rowsFor, type ActionId, type MatrixRow } from
  * FR-12 and NFR-3 of the openedx-authz#485 e2e spec; actions L, O and P of the
  * role matrix).
  *
- * Each case puts one actor in one role on a course of its own, with cohorts on,
- * one cohort and one enrolled learner in it, all written by the worker author
+ * Each case puts one actor in one role on a course its row shares with the
+ * row's other capability tests in the worker, with cohorts on. The case adds a
+ * cohort and an enrolled learner of its own, all written by the worker author
  * before the role and the flag are set up. Each test checks one of the three
  * actions: the actor runs that action's requests, and each request is read
  * through `readActions`:
@@ -45,7 +47,9 @@ import { behavesAsLegacy, rowName, rowsFor, type ActionId, type MatrixRow } from
  *   create one, remove the learner from the cohort and add them back.
  * - O, the LMS cohort settings view Studio calls
  *   (`/courses/<key>/cohorts/settings`): GET to view and PATCH to manage. It
- *   answers `404` to a user without access, on both paths.
+ *   answers `404` to a user without access, on both paths. The PATCH sets
+ *   `is_cohorted` to true, which the shared course already has, so it leaves
+ *   the course as the row's other tests read it.
  * - P, the cohort CSV upload (`CohortCSV`).
  *
  * The Cohorts tab has no control that removes a learner, so the removal uses
@@ -81,13 +85,16 @@ interface CohortCase {
 }
 
 /**
- * Creates the case's course with cohorts on, one manual cohort and the learner
- * enrolled and placed in it, all as the worker author, so that on an automatic
- * target the migration finds them when the flag is turned on.
+ * Gets the row's shared course with cohorts on, then adds this case's manual
+ * cohort and its learner enrolled and placed in it, all as the worker author,
+ * so that on an automatic target the migration finds them when the flag is
+ * turned on. The cohort name carries `action`, since the row's other tests add
+ * their own cohort to the same course and cohort names must be unique in it.
  */
 async function prepareCase(
   row: MatrixRow,
   slot: string,
+  action: ActionId,
   fixtures: {
     readonly author: APIRequestContext;
     readonly config: AppConfig;
@@ -99,13 +106,12 @@ async function prepareCase(
 ): Promise<CohortCase> {
   const { author, config, learner } = fixtures;
   const org = orgFor(row, slot);
-  const courseKey = await migrationCourse(author, config, getRunId(), slot, org);
-  await addCaseContent(author, config, courseKey, `E2E cohorts ${slot}`, {
+  const { courseKey, content } = await sharedCaseCourse(author, config, slot, org, {
     cohorts: true,
-    learner,
   });
+  await addLearnerContent(learner, config, courseKey, content);
   const cohort = await createCohortV1(author, config, courseKey, {
-    name: `E2E cohort ${slot}`,
+    name: `E2E cohort ${slot}${action}`,
     assignmentType: 'manual',
   });
   await addToCohortV1(author, config, courseKey, cohort.id, [learner.identity.username]);
@@ -286,9 +292,9 @@ for (const path of ['legacy', 'authz'] as const) {
               testInfo,
             ) => {
               void studioAuthorSession;
-              const slot = `C${path[0]}${index}${action}W${testInfo.parallelIndex}R${testInfo.retry}`;
+              const slot = `C${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
               await resyncStudioAuthor();
-              const { ctx, cohort, learner } = await prepareCase(row, slot, {
+              const { ctx, cohort, learner } = await prepareCase(row, slot, action, {
                 author: page.request,
                 config,
                 adminLms,
@@ -437,9 +443,9 @@ test.describe(
             testInfo,
           ) => {
             void studioAuthorSession;
-            const slot = `CU${index}${action}W${testInfo.parallelIndex}R${testInfo.retry}`;
+            const slot = `CU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
             await resyncStudioAuthor();
-            const { ctx, cohort } = await prepareCase(row, slot, {
+            const { ctx, cohort } = await prepareCase(row, slot, action, {
               author: page.request,
               config,
               adminLms,

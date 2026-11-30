@@ -5,12 +5,13 @@ import { TIMEOUTS, getRunId, type AppConfig } from '../../../src/config';
 import { CSRF_HEADER, fetchCsrfToken, instructorApiBase } from '../../../src/api';
 import { InstructorGradingPage } from '../../../src/pages/lms/instructor/grading.page';
 import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
-import { migrationCourse, newOrgName } from '../transition/helpers';
+import { newOrgName } from '../transition/helpers';
 import {
-  addCaseContent,
+  addLearnerContent,
   expectedOutcomes,
   learnerSearchProbe,
   readActions,
+  sharedCaseCourse,
   type ActionOutcome,
   type CaseLearner,
 } from './case-setup';
@@ -23,9 +24,13 @@ import { behavesAsLegacy, rowName, rowsFor, type ActionId, type MatrixRow } from
  * with `authz.enable_course_authoring` off and on (FR-5 and FR-11 of the
  * openedx-authz#485 e2e spec; actions R, I, J, M and N of the role matrix).
  *
- * Each case puts one actor in one role on a course of its own, with a graded
- * problem a learner has answered wrong, and sends the requests of one action
- * for that learner and problem, so every action passes or fails on its own. The
+ * Each case puts one actor in one role on the course its row shares in the
+ * worker, with a graded problem the case's own learner has answered wrong, and
+ * sends the requests of one action for that learner and problem, so every
+ * action passes or fails on its own. The All Learners case (J) resets and
+ * rescores every learner of the shared course, but it keeps their problem state,
+ * so the Single Learner (I) and v1 delete (M) cases still find their own
+ * learner's state, and each case reads only the authorization result. The
  * outcome is the authorization result of each request, so the background
  * tasks that rescoring, overriding and the All Learners actions queue are not
  * awaited.
@@ -306,8 +311,9 @@ function gradingGaps(row: MatrixRow, action: ActionId): GradingGap[] {
 
 /**
  * One API test per row and capability, so each of R, I, J, M and N passes or
- * fails on its own. Every test builds the same course content, so the setup
- * does not depend on which capability the test checks.
+ * fails on its own. The tests of one row share one course per worker, built
+ * with the same content, so the setup does not depend on which capability the
+ * test checks or which test of the row runs first.
  */
 for (const path of ['legacy', 'authz'] as const) {
   test.describe(
@@ -344,16 +350,18 @@ for (const path of ['legacy', 'authz'] as const) {
                 gaps.map((gap) => `${gap.reason}: ${gap.issue}`).join('; '),
               );
               void studioAuthorSession;
-              const slot = `G${path[0]}${action}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+              const slot = `G${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
               const org = orgFor(row, slot);
               await resyncStudioAuthor();
-              const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
+              const { courseKey, content: course } = await sharedCaseCourse(
+                page.request,
+                config,
+                slot,
+                org,
+                { gradedProblem: true, entranceExam: true },
+              );
               const learner = await newLearner();
-              const content = await addCaseContent(page.request, config, courseKey, slot, {
-                learner,
-                gradedProblem: true,
-                entranceExam: true,
-              });
+              const content = await addLearnerContent(learner, config, courseKey, course);
               const { problem } = content.graded!;
               const actor = roundTripLearner;
               const ctx = {
@@ -431,10 +439,11 @@ type GradingTabFixtures = Pick<
   Pick<WorkerFixtures, 'authzMigrationMode'> & { readonly page: Page };
 
 /**
- * Puts the actor in the row's role on a course of its own and opens the Grading
- * tab as the actor. Runs `check` once the tab has resolved the actor's
- * permissions, and removes the role again whatever `check` does, so each UI case
- * shares this setup and keeps only its own assertions.
+ * Puts the actor in the row's role on the course the row's UI cases share in
+ * the worker, and opens the Grading tab as the actor. The cases only read the
+ * tab, so they can share the course. Runs `check` once the tab has resolved the
+ * actor's permissions, and removes the role again whatever `check` does, so
+ * each UI case shares this setup and keeps only its own assertions.
  */
 async function withGradingTab(
   fixtures: GradingTabFixtures,
@@ -446,7 +455,7 @@ async function withGradingTab(
     fixtures;
   const org = orgFor(row, slot);
   await resyncStudioAuthor();
-  const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
+  const { courseKey } = await sharedCaseCourse(page.request, config, slot, org, {});
   const actor = roundTripLearner;
   const ctx = {
     config,
@@ -494,7 +503,7 @@ test.describe('Instructor dashboard grading controls', { tag: [...DASHBOARD_AUTH
           testInfo,
         ) => {
           void studioAuthorSession;
-          const slot = `GUI${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          const slot = `GU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
           const fixtures = {
             page,
             config,
@@ -527,7 +536,7 @@ test.describe('Instructor dashboard grading controls', { tag: [...DASHBOARD_AUTH
           testInfo,
         ) => {
           void studioAuthorSession;
-          const slot = `GUJ${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          const slot = `GU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
           const fixtures = {
             page,
             config,

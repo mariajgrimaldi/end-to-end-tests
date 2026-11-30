@@ -5,14 +5,15 @@ import { INSTRUCTOR_TAB_IDS, TIMEOUTS, getRunId, type AppConfig } from '../../..
 import { listUnitExtensions } from '../../../src/api';
 import { InstructorDateExtensionsPage } from '../../../src/pages/lms/instructor/date-extensions.page';
 import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
-import { migrationCourse, newOrgName } from '../transition/helpers';
+import { newOrgName } from '../transition/helpers';
 import {
   DATE_EXTENSION_STEP_ACTION,
   DATE_EXTENSION_STEPS,
-  addCaseContent,
+  addLearnerContent,
   dateExtensionProbes,
   expectedOutcomes,
   readActions,
+  sharedCaseCourse,
   type ActionOutcome,
   type CaseLearner,
   type DateExtensionStep,
@@ -25,11 +26,12 @@ import { behavesAsLegacy, rowName, rowsFor, type ActionId, type MatrixRow } from
  * off and on (FR-6 and FR-10 of the openedx-authz#485 e2e spec; action K of the
  * role matrix).
  *
- * Each case builds a course of its own with a graded subsection due in a week,
- * which a learner has answered and which carries an extension the author grants
- * before the actor gets its role. The API cases read the requests of the tab
- * as the actor, one test per role and action, so each action passes or fails
- * on its own: the learner search (R), the extension list (Q), and granting and
+ * The cases of one role in one describe block share a course per worker, with
+ * a graded subsection due in a week. Each case has its own learner, who answers
+ * the problem and gets an extension the author grants before the actor gets its
+ * role. Extensions are per learner, so the cases on one course do not see each
+ * other's. The API cases read the requests of the tab as the actor, one test
+ * per role and action, so each action passes or fails on its own: the learner search (R), the extension list (Q), and granting and
  * resetting an extension (K). Each request must match its action's cell, with
  * every denial a `403` carrying `permission_denied`. The UI cases run on the
  * AuthZ path for every row that opens the dashboard.
@@ -60,10 +62,13 @@ function modeOf(probe: MigrationModeProbe | undefined): MigrationMode {
 }
 
 /**
- * Builds the case's course in an organization of its own when the row's role
- * reaches a whole organization, adds the graded subsection the learner answered,
- * grants the learner an extension as the author while the flag is still off,
- * puts the actor in the row's role, runs `body`, and tears the role down.
+ * Gets the course the row's cases share for `slot`, in an organization of its
+ * own when the row's role reaches a whole organization, so the course is built
+ * once per row and worker. Then it adds this case's learner, who answers the
+ * graded problem, grants that learner an extension as the author while the flag
+ * is still off, puts the actor in the row's role, runs `body`, and tears the
+ * role down. The learner and the extension stay per case, because each case
+ * reads and changes only its own learner's extension.
  */
 async function withExtensionCase(
   row: MatrixRow,
@@ -74,12 +79,11 @@ async function withExtensionCase(
   const { page, config, adminLms, roundTripLearner: actor } = fixtures;
   const org = needsOwnOrg(row) ? newOrgName(getRunId(), slot) : undefined;
   await fixtures.resyncStudioAuthor();
-  const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
-  const learner = await fixtures.newLearner();
-  const content = await addCaseContent(page.request, config, courseKey, slot, {
-    learner,
+  const { courseKey, content: course } = await sharedCaseCourse(page.request, config, slot, org, {
     gradedProblem: true,
   });
+  const learner = await fixtures.newLearner();
+  const content = await addLearnerContent(learner, config, courseKey, course);
   const subsectionKey = content.graded!.subsectionKey;
   const seeded = await dateExtensionProbes(
     page.request,
@@ -227,7 +231,7 @@ for (const path of ['legacy', 'authz'] as const) {
                 newLearner,
               };
               void studioAuthorSession;
-              const slot = `X${path[0]}${action}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+              const slot = `X${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
               const steps = stepsOf(action);
               await withExtensionCase(row, slot, fixtures, async (testCase) => {
                 const probes = dateExtensionProbes(
@@ -267,11 +271,17 @@ test.describe(
     const opensDashboard = rowsFor('authz').filter((row) => row.tabs !== undefined);
 
     /**
+     * The row's index in {@link opensDashboard}, so both UI tests of one row ask
+     * for the same shared course even though each iterates a different filter.
+     */
+    const rowIndex = (row: MatrixRow): number => opensDashboard.indexOf(row);
+
+    /**
      * The add button, the reset button and the view-only alert all follow K, so
      * this is K's test. The seeded extension's row must be listed first, because
      * the reset button sits in it.
      */
-    opensDashboard.filter(seesTab).forEach((row: MatrixRow, index) => {
+    opensDashboard.filter(seesTab).forEach((row: MatrixRow) => {
       test(
         `${capabilityTitle(row, 'K', 'sees the controls that manage extensions')}`,
         { tag: ['@regression', ...modeTags(row)] },
@@ -298,7 +308,7 @@ test.describe(
             newLearner,
           };
           void studioAuthorSession;
-          const slot = `XUK${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          const slot = `XU${rowIndex(row)}W${testInfo.parallelIndex}R${testInfo.retry}`;
           await withExtensionCase(row, slot, fixtures, async ({ courseKey, learner, actor }) => {
             const tab = new InstructorDateExtensionsPage(actor.page, fixtures.config);
             const username = learner.identity.username;
@@ -327,7 +337,7 @@ test.describe(
     /** Granting and resetting through the UI is K, so only rows allowed K run it. */
     opensDashboard
       .filter((row) => seesTab(row) && row.actions.K)
-      .forEach((row: MatrixRow, index) => {
+      .forEach((row: MatrixRow) => {
         test(
           `${capabilityTitle(row, 'K', 'resets and grants an extension from the tab')}`,
           { tag: ['@regression', ...modeTags(row)] },
@@ -354,7 +364,7 @@ test.describe(
               newLearner,
             };
             void studioAuthorSession;
-            const slot = `XGK${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+            const slot = `XU${rowIndex(row)}W${testInfo.parallelIndex}R${testInfo.retry}`;
             await withExtensionCase(
               row,
               slot,
