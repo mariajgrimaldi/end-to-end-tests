@@ -7,6 +7,7 @@ import { InstructorDateExtensionsPage } from '../../../src/pages/lms/instructor/
 import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
 import { migrationCourse, newOrgName } from '../transition/helpers';
 import {
+  DATE_EXTENSION_STEP_ACTION,
   DATE_EXTENSION_STEPS,
   addCaseContent,
   dateExtensionProbes,
@@ -107,10 +108,14 @@ function modeTags(row: MatrixRow): string[] {
   return row.mode === undefined ? [] : [row.mode];
 }
 
-/** What {@link readDateExtensions} reads for a row whose K cell holds. */
+/** What {@link readDateExtensions} reads for a row whose Q, R and K cells hold. */
 function expectedSteps(row: MatrixRow) {
-  const outcome = expectedOutcomes(row, ['K']).K;
-  return Object.fromEntries(DATE_EXTENSION_STEPS.map((step) => [step, outcome]));
+  return Object.fromEntries(
+    DATE_EXTENSION_STEPS.map((step) => {
+      const action = DATE_EXTENSION_STEP_ACTION[step];
+      return [step, expectedOutcomes(row, [action])[action]];
+    }),
+  );
 }
 
 /** Whether the row is offered the Date Extensions tab. */

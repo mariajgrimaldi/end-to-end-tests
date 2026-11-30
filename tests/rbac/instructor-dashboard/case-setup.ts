@@ -130,6 +130,8 @@ const DRF_ACTIONS: ReadonlySet<ActionId> = new Set([
   'L',
   'N',
   'P',
+  'Q',
+  'R',
 ]);
 
 /** The status a denied request answers with: `404` for Studio's cohort settings (O), `403` elsewhere. */
@@ -181,8 +183,7 @@ export function expectedOutcomes(
 /**
  * The learner search the Grading and Date Extensions tabs share
  * (`GET /api/instructor/v2/courses/<key>/learners/<user>`, `LearnerView`), as a
- * probe for {@link readActions}. It accepts either `courses.view_gradebook` or
- * `courses.view_learner_extensions` with the flag on, so both tabs read it.
+ * probe of action R for {@link readActions}.
  */
 export function learnerSearchProbe(
   actor: APIRequestContext,
@@ -381,16 +382,26 @@ export function dateExtensionProbes(
   };
 }
 
+/** The matrix action each {@link DATE_EXTENSION_STEPS} step reads as. */
+export const DATE_EXTENSION_STEP_ACTION: Readonly<Record<DateExtensionStep, ActionId>> = {
+  search: 'R',
+  list: 'Q',
+  grant: 'K',
+  reset: 'K',
+};
+
 /**
- * Runs the probes of {@link dateExtensionProbes} in order, each read as action K
- * through {@link readActions}, and returns every step's outcome together.
+ * Runs the probes of {@link dateExtensionProbes} in order, each read as its
+ * {@link DATE_EXTENSION_STEP_ACTION} through {@link readActions}, and returns
+ * every step's outcome together.
  */
 export async function readDateExtensions(
   probes: Record<DateExtensionStep, () => Promise<APIResponse>>,
 ): Promise<Record<DateExtensionStep, ActionOutcome | undefined>> {
   const readings = {} as Record<DateExtensionStep, ActionOutcome | undefined>;
   for (const step of DATE_EXTENSION_STEPS) {
-    readings[step] = (await readActions({ K: probes[step] })).K;
+    const action = DATE_EXTENSION_STEP_ACTION[step];
+    readings[step] = (await readActions({ [action]: probes[step] }))[action];
   }
   return readings;
 }

@@ -50,21 +50,6 @@ function modeOf(probe: MigrationModeProbe | undefined): MigrationMode {
   return probe?.mode ?? 'manual';
 }
 
-/**
- * Whether the learner search (`LearnerView`) answers the row. The matrix has no
- * column for it. On the legacy path it checks `VIEW_DASHBOARD`, the rule of
- * action A. With the flag on it accepts `courses.view_gradebook` or
- * `courses.view_learner_extensions`, and the hidden legacy AuthZ roles fall back
- * to `VIEW_DASHBOARD`, so it still follows A, apart from Course Editor and Course
- * Auditor, which open the dashboard through `courses.view_course_team` and
- * `courses.view_grading_settings` and hold neither learner permission
- * (`role-matrix.md`, note 3).
- */
-function searchAllowed(row: MatrixRow): boolean {
-  const readOnly = row.role === 'courseEditor' || row.role === 'courseAuditor';
-  return row.actions.A && !(row.path === 'authz' && readOnly);
-}
-
 /** The learner and problem every grading request of a case targets. */
 interface GradingTarget {
   readonly learner: CaseLearner;
@@ -298,7 +283,7 @@ for (const path of ['legacy', 'authz'] as const) {
               const v1Readings = await readRequests(v1);
 
               expect({ search, ...tabReadings, ...v1Readings }).toEqual({
-                search: searchAllowed(row) ? 'allowed' : 'denied',
+                search: row.actions.R ? 'allowed' : 'denied',
                 ...expectedRequests(row, tab),
                 ...expectedRequests(row, v1),
               });

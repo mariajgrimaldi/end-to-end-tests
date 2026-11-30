@@ -5,7 +5,7 @@ import type { InstructorTabId } from '../../../src/config';
  * course role, with `authz.enable_course_authoring` off (`legacy`) and on
  * (`authz`), as the integration branch of openedx-authz#485 gives it
  * (openedx-platform `master` plus #39402, #39403, #39365, #39366, #39362 and
- * #39363, openedx-authz 4.0.0).
+ * #39363, with openedx-authz#661 and #664 installed).
  *
  * This file is the only source of the expected results: each spec under this
  * folder iterates over the rows and reads the columns of its own tab, so the
@@ -18,11 +18,13 @@ import type { InstructorTabId } from '../../../src/config';
  * - C: view enrollments; D: enroll and unenroll; E: beta testers
  * - F: list the course team; G: add or remove course roles; H: add or remove forum roles
  * - I: Single Learner grading actions; J: All Learners grading actions
- * - K: date extensions
+ * - K: grant and reset a date extension
  * - L: cohorts
  * - M: delete one learner's problem state through the v1 API; N: rescore the entrance exam
  * - O: Studio's cohort settings (`/courses/<key>/cohorts/settings`)
  * - P: cohort CSV upload
+ * - Q: list a learner's date extensions
+ * - R: search a learner (`LearnerView`), which Grading and Date Extensions share
  */
 export const ACTION_IDS = [
   'A',
@@ -41,6 +43,8 @@ export const ACTION_IDS = [
   'N',
   'O',
   'P',
+  'Q',
+  'R',
 ] as const;
 
 export type ActionId = (typeof ACTION_IDS)[number];
@@ -118,6 +122,8 @@ export const ACTION_MIGRATED_BY: Readonly<Record<ActionId, string | null>> = {
   N: null,
   O: '#39363',
   P: '#39363',
+  Q: '#39362',
+  R: '#39362',
 };
 
 /** Whether a PR moves `action` to AuthZ. */
@@ -163,7 +169,7 @@ export function behavesAsLegacy(row: MatrixRow, action: ActionId): boolean {
   return row.path === 'legacy' || !isActionMigrated(action) || row.notMigrated === true;
 }
 
-/** Parses a row of 16 `Y`/`N` cells in {@link ACTION_IDS} order. */
+/** Parses a row of `Y`/`N` cells, one per action in {@link ACTION_IDS} order. */
 function cells(row: string): Cells {
   const values = row.replace(/\s/g, '');
   if (values.length !== ACTION_IDS.length || /[^YN]/.test(values)) {
@@ -209,22 +215,29 @@ const READ_ONLY_TABS: readonly AuthzTab[] = ['course_team', 'grading'];
 /*
  * What each legacy role gets on `master`. M is the v1 `reset_student_attempts`
  * with `delete_module`, which checks the staff level (`GIVE_STUDENT_EXTENSION`)
- * and asks for the instructor level only for `all_students`.
+ * and asks for the instructor level only for `all_students`. Q and R check
+ * `VIEW_DASHBOARD`, the rule of A, so Data Researcher lists extensions and
+ * searches learners although it is not offered either tab.
  */
-//                         A B C D E F G H I J K L M N O P
-const LEGACY_FULL = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y');
-const LEGACY_ADMIN = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y N');
-const LEGACY_STAFF = cells('Y Y Y Y N N N N Y N Y Y Y N Y N');
-const LEGACY_DISCUSSION_ADMIN = cells('Y Y Y Y N Y N Y Y N Y Y Y N Y N');
-const LEGACY_DATA_RESEARCHER = cells('Y Y N N N N N N N N N N N N N N');
-const NONE = cells('N N N N N N N N N N N N N N N N');
+//                         A B C D E F G H I J K L M N O P Q R
+const LEGACY_FULL = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y');
+const LEGACY_ADMIN = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y N Y Y');
+const LEGACY_STAFF = cells('Y Y Y Y N N N N Y N Y Y Y N Y N Y Y');
+const LEGACY_DISCUSSION_ADMIN = cells('Y Y Y Y N Y N Y Y N Y Y Y N Y N Y Y');
+const LEGACY_DATA_RESEARCHER = cells('Y Y N N N N N N N N N N N N N N Y Y');
+const NONE = cells('N N N N N N N N N N N N N N N N N N');
 
-/* What AuthZ gives each role on the migrated actions. */
-//                              A B C D E F G H I J K L M N O P
-const AUTHZ_FULL = authzCells('Y Y Y Y Y Y Y - Y Y Y Y - - Y Y');
-const AUTHZ_STAFF = authzCells('Y Y Y Y N Y N - Y Y Y Y - - Y Y');
-const AUTHZ_READ_ONLY = authzCells('Y N N N N Y N - N N N N - - N N');
-const AUTHZ_NONE = authzCells('N N N N N N N - N N N N - - N N');
+/*
+ * What AuthZ gives each role on the migrated actions. The All Learners actions
+ * (J) need `courses.manage_bulk_learner_grading`, which only Course Admin holds
+ * (openedx-authz#661), and the learner search (R) needs
+ * `courses.view_learner_course_status`.
+ */
+//                              A B C D E F G H I J K L M N O P Q R
+const AUTHZ_FULL = authzCells('Y Y Y Y Y Y Y - Y Y Y Y - - Y Y Y Y');
+const AUTHZ_STAFF = authzCells('Y Y Y Y N Y N - Y N Y Y - - Y Y Y Y');
+const AUTHZ_READ_ONLY = authzCells('Y N N N N Y N - N N N N - - N N N N');
+const AUTHZ_NONE = authzCells('N N N N N N N - N N N N - - N N N N');
 
 /**
  * `role-matrix.md`, "Legacy path (flag off)". The compatibility layer reads each
@@ -307,7 +320,7 @@ const AUTHZ_ROWS: readonly MatrixRow[] = (
       legacy: LEGACY_STAFF,
       authz: AUTHZ_STAFF,
       tabs: ALL_TABS,
-      note: 'Notes 1 and 7: more than the Staff role (F, J, P), and the Course Team and Date Extensions tabs',
+      note: 'Notes 1 and 7: more than the Staff role (F, P), and the Course Team and Date Extensions tabs',
     },
     { role: 'orgWideCourseStaff', legacy: LEGACY_STAFF, authz: AUTHZ_STAFF, tabs: ALL_TABS },
     {

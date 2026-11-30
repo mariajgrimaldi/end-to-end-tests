@@ -19,7 +19,7 @@ import {
   type CaseLearner,
 } from './case-setup';
 import { DASHBOARD_AUTHZ_TAGS, needsOwnOrg, setUpRow, tearDownRow } from './helpers';
-import { rowName, rowsFor, type MatrixRow } from './role-matrix';
+import { rowName, rowsFor, type AuthzTab, type MatrixRow } from './role-matrix';
 
 /**
  * The Course Info and Enrollments tabs (FR-2, FR-3 and FR-10 of the
@@ -236,13 +236,18 @@ async function readEnrollmentsControls(
 
 /**
  * What {@link readCourseInfoControls} and {@link readEnrollmentsControls} read for a row whose cells hold, following the
- * MFE's rules: Course Info renders behind `courses.view_course_info` alone;
+ * MFE's rules. The MFE asks openedx-authz for the actor's permissions, without
+ * the platform's legacy fallback, so a role shows a tab's content only where it
+ * is offered the tab: Course Data Researcher reads Course Info through the API
+ * (B) and gets Access Denied on the tab. Course Info renders behind `courses.view_course_info` alone;
  * the Enrollments tab opens with view, enroll or unenroll, renders the table
  * and its row actions only with view, and shows the view-only alert when the
  * actor can neither enroll, unenroll nor manage beta testers.
  */
 function expectedControls(row: MatrixRow) {
-  const { B, C, D, E } = row.actions;
+  const offered = (tab: string) => (row.tabs ?? []).includes(tab as AuthzTab);
+  const B = row.actions.B && offered('course_info');
+  const { C, D, E } = row.actions;
   const opens = C || D;
   return {
     courseInfo: { summary: B, accessDenied: !B, viewOnlyAlert: false },
