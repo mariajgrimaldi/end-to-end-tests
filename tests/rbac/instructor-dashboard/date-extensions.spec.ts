@@ -1,4 +1,4 @@
-import type { APIRequestContext } from '@playwright/test';
+import type { APIRequestContext, APIResponse } from '@playwright/test';
 
 import { expect, test, type AdminLmsRunner, type RoundTripLearner } from '../../../src/fixtures';
 import { INSTRUCTOR_TAB_IDS, TIMEOUTS, getRunId, type AppConfig } from '../../../src/config';
@@ -12,11 +12,13 @@ import {
   addCaseContent,
   dateExtensionProbes,
   expectedOutcomes,
-  readDateExtensions,
+  readActions,
+  type ActionOutcome,
   type CaseLearner,
+  type DateExtensionStep,
 } from './case-setup';
 import { DASHBOARD_AUTHZ_TAGS, needsOwnOrg, setUpRow, tearDownRow } from './helpers';
-import { rowName, rowsFor, type MatrixRow } from './role-matrix';
+import { behavesAsLegacy, rowName, rowsFor, type ActionId, type MatrixRow } from './role-matrix';
 
 /**
  * The Date Extensions tab for every role, with `authz.enable_course_authoring`
@@ -25,10 +27,12 @@ import { rowName, rowsFor, type MatrixRow } from './role-matrix';
  *
  * Each case builds a course of its own with a graded subsection due in a week,
  * which a learner has answered and which carries an extension the author grants
- * before the actor gets its role. The API cases read the four requests of the
- * tab as the actor (learner search, list, grant, reset), and each must match
- * the row's K cell, with every denial a `403` carrying `permission_denied`. The
- * UI cases run on the AuthZ path for every row that opens the dashboard.
+ * before the actor gets its role. The API cases read the requests of the tab
+ * as the actor, one test per role and action, so each action passes or fails
+ * on its own: the learner search (R), the extension list (Q), and granting and
+ * resetting an extension (K). Each request must match its action's cell, with
+ * every denial a `403` carrying `permission_denied`. The UI cases run on the
+ * AuthZ path for every row that opens the dashboard.
  */
 
 /** The fixtures a case uses to build its course and put the actor in its role. */
@@ -108,14 +112,60 @@ function modeTags(row: MatrixRow): string[] {
   return row.mode === undefined ? [] : [row.mode];
 }
 
-/** What {@link readDateExtensions} reads for a row whose Q, R and K cells hold. */
-function expectedSteps(row: MatrixRow) {
+/**
+ * The matrix actions the API cases check, each with what the actor does in it.
+ * Each gets its own test, so a difference on one action does not hide the
+ * result of the others.
+ */
+const API_CAPABILITIES: readonly { readonly action: ActionId; readonly does: string }[] = [
+  { action: 'R', does: 'searches the learner' },
+  { action: 'Q', does: "lists the learner's date extensions" },
+  { action: 'K', does: 'grants and resets a date extension' },
+];
+
+/**
+ * The tab's requests that read as `action`, in the order the tab sends them, so
+ * the K case grants before it resets.
+ */
+function stepsOf(action: ActionId): readonly DateExtensionStep[] {
+  return DATE_EXTENSION_STEPS.filter((step) => DATE_EXTENSION_STEP_ACTION[step] === action);
+}
+
+/**
+ * Runs only the given steps' probes, in order, each read as its matrix action,
+ * so one capability's test sends only that capability's requests.
+ */
+async function readSteps(
+  probes: Record<DateExtensionStep, () => Promise<APIResponse>>,
+  steps: readonly DateExtensionStep[],
+): Promise<Partial<Record<DateExtensionStep, ActionOutcome | undefined>>> {
+  const readings: Partial<Record<DateExtensionStep, ActionOutcome | undefined>> = {};
+  for (const step of steps) {
+    const action = DATE_EXTENSION_STEP_ACTION[step];
+    readings[step] = (await readActions({ [action]: probes[step] }))[action];
+  }
+  return readings;
+}
+
+/** What {@link readSteps} reads for the given steps of a row whose cells hold. */
+function expectedSteps(row: MatrixRow, steps: readonly DateExtensionStep[]) {
   return Object.fromEntries(
-    DATE_EXTENSION_STEPS.map((step) => {
+    steps.map((step) => {
       const action = DATE_EXTENSION_STEP_ACTION[step];
       return [step, expectedOutcomes(row, [action])[action]];
     }),
   );
+}
+
+/**
+ * A test title for one role and one action. On the AuthZ path it says when the
+ * row keeps its `master` result, so a reader knows AuthZ does not decide it.
+ */
+function capabilityTitle(row: MatrixRow, action: ActionId, does: string): string {
+  const title = `${rowName(row)} ${does} (${action})`;
+  return row.path === 'authz' && behavesAsLegacy(row, action)
+    ? `${title} [not migrated, behaves as on master]`
+    : title;
 }
 
 /** Whether the row is offered the Date Extensions tab. */
@@ -138,6 +188,10 @@ async function listedExtensions(
   }));
 }
 
+/**
+ * One test per row and per action of {@link API_CAPABILITIES}, on each path,
+ * so every action of the tab gets its own pass or fail.
+ */
 for (const path of ['legacy', 'authz'] as const) {
   test.describe(
     `Instructor dashboard date extensions, ${path} path`,
@@ -146,47 +200,50 @@ for (const path of ['legacy', 'authz'] as const) {
       test.describe.configure({ timeout: TIMEOUTS.contentTest });
 
       rowsFor(path).forEach((row: MatrixRow, index) => {
-        test(
-          `${rowName(row)} searches, lists, grants and resets as action K`,
-          { tag: ['@regression', ...modeTags(row)] },
-          async (
-            {
-              page,
-              config,
-              adminLms,
-              authzMigrationMode,
-              studioAuthorSession,
-              resyncStudioAuthor,
-              roundTripLearner,
-              newLearner,
+        API_CAPABILITIES.forEach(({ action, does }) => {
+          test(
+            `${capabilityTitle(row, action, does)}`,
+            { tag: ['@regression', ...modeTags(row)] },
+            async (
+              {
+                page,
+                config,
+                adminLms,
+                authzMigrationMode,
+                studioAuthorSession,
+                resyncStudioAuthor,
+                roundTripLearner,
+                newLearner,
+              },
+              testInfo,
+            ) => {
+              const fixtures = {
+                page,
+                config,
+                adminLms,
+                authzMigrationMode,
+                resyncStudioAuthor,
+                roundTripLearner,
+                newLearner,
+              };
+              void studioAuthorSession;
+              const slot = `X${path[0]}${action}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+              const steps = stepsOf(action);
+              await withExtensionCase(row, slot, fixtures, async (testCase) => {
+                const probes = dateExtensionProbes(
+                  testCase.actor.request,
+                  fixtures.config,
+                  testCase.courseKey,
+                  testCase.learner,
+                  testCase.subsectionKey,
+                );
+                await expect
+                  .poll(() => readSteps(probes, steps), { timeout: TIMEOUTS.rbacMigration })
+                  .toEqual(expectedSteps(row, steps));
+              });
             },
-            testInfo,
-          ) => {
-            const fixtures = {
-              page,
-              config,
-              adminLms,
-              authzMigrationMode,
-              resyncStudioAuthor,
-              roundTripLearner,
-              newLearner,
-            };
-            void studioAuthorSession;
-            const slot = `X${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
-            await withExtensionCase(row, slot, fixtures, async (testCase) => {
-              const probes = dateExtensionProbes(
-                testCase.actor.request,
-                fixtures.config,
-                testCase.courseKey,
-                testCase.learner,
-                testCase.subsectionKey,
-              );
-              await expect
-                .poll(() => readDateExtensions(probes), { timeout: TIMEOUTS.rbacMigration })
-                .toEqual(expectedSteps(row));
-            });
-          },
-        );
+          );
+        });
       });
     },
   );
@@ -196,10 +253,11 @@ for (const path of ['legacy', 'authz'] as const) {
  * The Date Extensions controls with the flag on (T-36, T-37), for every AuthZ
  * row that opens the dashboard. A row offered the tab sees the add button and
  * the reset button of the seeded extension exactly when K is allowed, and the
- * view-only alert exactly when K is denied. A row allowed K then resets the
- * seeded extension and grants a new one through the UI, and the list API
- * confirms each. A row that opens the dashboard without the tab gets Access
- * Denied on the tab's URL and no add button.
+ * view-only alert exactly when K is denied, so that test belongs to K. A row
+ * allowed K then resets the seeded extension and grants a new one through the
+ * UI, and the list API confirms each (K). A row that opens the dashboard
+ * without the tab gets Access Denied on the tab's URL and no add button. The
+ * tab is offered with the view permission alone, so that test belongs to Q.
  */
 test.describe(
   'Instructor dashboard date extensions controls, authz path',
@@ -209,9 +267,14 @@ test.describe(
 
     const opensDashboard = rowsFor('authz').filter((row) => row.tabs !== undefined);
 
+    /**
+     * The add button, the reset button and the view-only alert all follow K, so
+     * this is K's test. The seeded extension's row must be listed first, because
+     * the reset button sits in it.
+     */
     opensDashboard.filter(seesTab).forEach((row: MatrixRow, index) => {
       test(
-        `${rowName(row)} sees the controls action K allows`,
+        `${capabilityTitle(row, 'K', 'sees the controls that manage extensions')}`,
         { tag: ['@regression', ...modeTags(row)] },
         async (
           {
@@ -236,7 +299,7 @@ test.describe(
             newLearner,
           };
           void studioAuthorSession;
-          const slot = `XU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          const slot = `XUK${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
           await withExtensionCase(row, slot, fixtures, async ({ courseKey, learner, actor }) => {
             const tab = new InstructorDateExtensionsPage(actor.page, fixtures.config);
             const username = learner.identity.username;
@@ -262,11 +325,12 @@ test.describe(
       );
     });
 
+    /** Granting and resetting through the UI is K, so only rows allowed K run it. */
     opensDashboard
       .filter((row) => seesTab(row) && row.actions.K)
       .forEach((row: MatrixRow, index) => {
         test(
-          `${rowName(row)} resets and grants an extension from the tab`,
+          `${capabilityTitle(row, 'K', 'resets and grants an extension from the tab')}`,
           { tag: ['@regression', ...modeTags(row)] },
           async (
             {
@@ -291,7 +355,7 @@ test.describe(
               newLearner,
             };
             void studioAuthorSession;
-            const slot = `XG${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+            const slot = `XGK${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
             await withExtensionCase(
               row,
               slot,
@@ -325,11 +389,16 @@ test.describe(
         );
       });
 
+    /**
+     * The Access Denied alert depends on Q and K together, since either
+     * permission offers the tab. Viewing (Q) alone is enough, so this is Q's
+     * test; the add button is missing because the tab does not render at all.
+     */
     opensDashboard
       .filter((row) => !seesTab(row))
       .forEach((row: MatrixRow, index) => {
         test(
-          `${rowName(row)} is refused the tab by URL`,
+          `${capabilityTitle(row, 'Q', 'is refused the tab by URL')}`,
           { tag: ['@regression', ...modeTags(row)] },
           async (
             {
@@ -354,7 +423,7 @@ test.describe(
               newLearner,
             };
             void studioAuthorSession;
-            const slot = `XD${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+            const slot = `XDQ${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
             await withExtensionCase(row, slot, fixtures, async ({ courseKey, actor }) => {
               const tab = new InstructorDateExtensionsPage(actor.page, fixtures.config);
               await tab.goto(courseKey, INSTRUCTOR_TAB_IDS.dateExtensions);

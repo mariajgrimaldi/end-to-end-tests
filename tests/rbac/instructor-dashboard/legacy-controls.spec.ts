@@ -13,7 +13,7 @@ import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
 import { migrationCourse, newOrgName } from '../transition/helpers';
 import { addCaseContent, dateExtensionProbes } from './case-setup';
 import { DASHBOARD_AUTHZ_TAGS, needsOwnOrg, setUpRow, tearDownRow } from './helpers';
-import { rowName, rowsFor, type AuthzTab, type MatrixRow } from './role-matrix';
+import { rowName, rowsFor, type ActionId, type AuthzTab, type MatrixRow } from './role-matrix';
 
 /**
  * The tab controls with `authz.enable_course_authoring` off (T-38 of the
@@ -24,11 +24,11 @@ import { rowName, rowsFor, type AuthzTab, type MatrixRow } from './role-matrix';
  * `authz_enabled`. With the flag off, frontend-base's `usePermissions` makes no
  * request and resolves every permission to true, so the MFE renders the
  * controls of MFE `main` and the backend alone decides what each request may
- * do. Each case puts one legacy-path row on a course of its own, opens every
- * tab the matrix offers it, and finds each control of that tab rendered, with
- * no view-only alert and no Access Denied alert. A row may see a control whose
- * request the backend refuses on this path, such as the Staff role's beta
- * tester controls (E) and All Learners cards (J), as on MFE `main`.
+ * do. Each case puts one legacy-path row on a course of its own, opens one tab
+ * the matrix offers it, and finds the controls of one action of that tab
+ * rendered, so every action gets its own pass or fail. A row may see a control
+ * whose request the backend refuses on this path, such as the Staff role's
+ * beta tester controls (E) and All Learners cards (J), as on MFE `main`.
  *
  * The cases for Course Editor, Course Auditor and Course Staff with the flag
  * on (T-26, T-27, T-28) are the AuthZ-path control cases of the tab specs:
@@ -174,10 +174,10 @@ async function prepareCase(
  * {@link MAIN_CONTROLS}. Each reading opens the tab again, so a poll retries
  * from a fresh load.
  */
-const TAB_READERS: Record<
-  AuthzTab,
-  (page: Page, config: AppConfig, testCase: LegacyCase) => Promise<TabReading>
-> = {
+type TabReader = (page: Page, config: AppConfig, testCase: LegacyCase) => Promise<TabReading>;
+
+/** One reader per tab, except Grading, whose All Learners reading has a reader of its own. */
+const TAB_READERS = {
   course_info: async (page, config, { courseKey }) => {
     const courseInfo = new InstructorCourseInfoPage(page, config);
     await courseInfo.goto(courseKey, INSTRUCTOR_TAB_IDS.courseInfo);
@@ -221,15 +221,12 @@ const TAB_READERS: Record<
     };
   },
 
-  /**
-   * Reads the tab on load, then switches the learner tools to All Learners and
-   * opens the header's overflow menu for the rest.
-   */
+  /** Reads the tab as it loads, with the learner tools on Single Learner. */
   grading: async (page, config, { courseKey }) => {
     const grading = new InstructorGradingPage(page, config);
     await grading.goto(courseKey, INSTRUCTOR_TAB_IDS.grading);
     await grading.waitForPermissions();
-    const onLoad = {
+    return {
       accessDenied: await shown(grading.accessDeniedAlert),
       errorDialog: await shown(grading.dialog),
       viewOnlyAlert: await shown(grading.viewOnlyAlert),
@@ -238,10 +235,20 @@ const TAB_READERS: Record<
       pendingTasks: await shown(grading.pendingTasks),
       gradebookLink: await shown(grading.gradebookLink),
     };
+  },
+
+  /**
+   * Opens the tab, switches the learner tools to All Learners and opens the
+   * header's overflow menu. It is a reader of its own so the All Learners
+   * tools (J) get a test apart from the Single Learner ones (I).
+   */
+  grading_all_learners: async (page, config, { courseKey }) => {
+    const grading = new InstructorGradingPage(page, config);
+    await grading.goto(courseKey, INSTRUCTOR_TAB_IDS.grading);
+    await grading.waitForPermissions();
     await grading.showAllLearnersTools();
     await grading.openGradingMenu();
     return {
-      ...onLoad,
       allLearnersCards: await grading.actionCards.count(),
       gradingSettingsLink: await shown(grading.studioGradingLink),
     };
@@ -275,7 +282,119 @@ const TAB_READERS: Record<
       csvUpload: await shown(cohortsTab.csvUpload),
     };
   },
-};
+} satisfies Record<AuthzTab | 'grading_all_learners', TabReader>;
+
+/** The part of a {@link TabReading} one capability keeps. */
+type ControlReading = Partial<TabReading>;
+
+/**
+ * The controls of one matrix action on one tab: what a test reads, and the
+ * part of {@link MAIN_CONTROLS} it expects. Cutting a tab by action lets a
+ * difference on one action leave the result of the others visible.
+ */
+interface Capability {
+  readonly tab: AuthzTab;
+  /** The action the controls belong to; two when the MFE gates them on one permission. */
+  readonly actions: readonly ActionId[];
+  /** What the row does with the controls, for the test title. */
+  readonly does: string;
+  readonly read: (page: Page, config: AppConfig, testCase: LegacyCase) => Promise<ControlReading>;
+  readonly expected: ControlReading;
+}
+
+/**
+ * Builds a {@link Capability} whose reading and expectation keep only
+ * `controls`, typed against the tab's {@link MAIN_CONTROLS} so a control name
+ * cannot drift from the tab's reader.
+ */
+function capability<T extends AuthzTab>(
+  tab: T,
+  actions: readonly ActionId[],
+  does: string,
+  controls: readonly (keyof (typeof MAIN_CONTROLS)[T] & string)[],
+  read: TabReader = TAB_READERS[tab],
+): Capability {
+  const keep = (reading: TabReading): ControlReading =>
+    Object.fromEntries(controls.map((control) => [control, reading[control]]));
+  return {
+    tab,
+    actions,
+    does,
+    read: async (page, config, testCase) => keep(await read(page, config, testCase)),
+    expected: keep(MAIN_CONTROLS[tab]),
+  };
+}
+
+/**
+ * Every capability the legacy-path case checks, in tab order. The view-only and
+ * Access Denied alerts go with the action that decides them, as the AuthZ-path
+ * control cases of the tab specs read them: Access Denied on Enrollments with
+ * the list (C), and the Enrollments view-only alert, which needs neither D nor
+ * E, with the enroll controls (D). The Grading alerts and error dialog go with
+ * the Single Learner tools (I), whose absence brings the view-only alert, and
+ * the Course Grading Settings link, which no action gates, with the All
+ * Learners tools (J) it is read beside. The Course Team controls cover G and H
+ * together, since the MFE gates both on `courses.manage_course_team`.
+ */
+const CAPABILITIES: readonly Capability[] = [
+  capability('course_info', ['B'], 'sees the Course Info summary', [
+    'summary',
+    'accessDenied',
+    'viewOnlyAlert',
+  ]),
+  capability('enrollments', ['C'], 'sees the enrollment list', [
+    'table',
+    'learnerRow',
+    'headerMenu',
+    'accessDenied',
+  ]),
+  capability('enrollments', ['D'], 'sees the enroll and unenroll controls', [
+    'enrollButton',
+    'rowUnenrollButton',
+    'viewOnlyAlert',
+  ]),
+  capability('enrollments', ['E'], 'sees the beta tester controls', [
+    'addBetaTestersButton',
+    'rowBetaTesterMenu',
+  ]),
+  capability('course_team', ['G', 'H'], 'sees the course team management controls', [
+    'addMember',
+    'edit',
+    'viewOnlyAlert',
+  ]),
+  capability('grading', ['I'], 'sees the Single Learner grading tools', [
+    'accessDenied',
+    'errorDialog',
+    'viewOnlyAlert',
+    'learnerTools',
+    'singleLearnerCards',
+    'pendingTasks',
+    'gradebookLink',
+  ]),
+  capability(
+    'grading',
+    ['J'],
+    'sees the All Learners grading tools',
+    ['allLearnersCards', 'gradingSettingsLink'],
+    TAB_READERS.grading_all_learners,
+  ),
+  capability('date_extensions', ['K'], 'sees the date extension controls', [
+    'accessDenied',
+    'viewOnlyAlert',
+    'addButton',
+    'resetButton',
+  ]),
+  capability('cohorts', ['L'], 'sees the cohort controls', [
+    'accessDenied',
+    'viewOnlyAlert',
+    'cohortPicker',
+    'cohortSettings',
+    'addCohort',
+    'disableCohorts',
+    'manageLearners',
+  ]),
+  capability('cohorts', ['P'], 'sees the cohort CSV upload', ['csvUpload']),
+];
 
 test.describe(
   'Instructor dashboard controls, legacy path',
@@ -284,55 +403,55 @@ test.describe(
     test.describe.configure({ timeout: TIMEOUTS.contentTest });
 
     rowsFor('legacy').forEach((row: MatrixRow, index) => {
-      const tabs = row.tabs ?? [];
-      if (tabs.length === 0) return;
+      CAPABILITIES.filter(({ tab }) => (row.tabs ?? []).includes(tab)).forEach((checked) => {
+        const letters = checked.actions.join('');
 
-      test(
-        `${rowName(row)} sees the controls of MFE main on every tab it is offered`,
-        { tag: ['@regression'] },
-        async (
-          {
-            page,
-            config,
-            adminLms,
-            authzMigrationMode,
-            studioAuthorSession,
-            resyncStudioAuthor,
-            roundTripLearner,
-            newLearner,
-          },
-          testInfo,
-        ) => {
-          void studioAuthorSession;
-          const slot = `LU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
-          await resyncStudioAuthor();
-          const testCase = await prepareCase(page.request, config, row, slot, newLearner);
-          const { courseKey } = testCase;
-          const actor = roundTripLearner;
-          const ctx = {
-            config,
-            author: page.request,
-            adminLms,
-            courseKey,
-            org: testCase.org ?? config.org ?? courseKey.slice('course-v1:'.length).split('+')[0]!,
-            mode: modeOf(authzMigrationMode),
-            actor,
-          };
-          const setup = await setUpRow(row, ctx);
-          try {
-            for (const tab of tabs) {
+        test(
+          `${rowName(row)} ${checked.does} (${checked.actions.join(', ')})`,
+          { tag: ['@regression'] },
+          async (
+            {
+              page,
+              config,
+              adminLms,
+              authzMigrationMode,
+              studioAuthorSession,
+              resyncStudioAuthor,
+              roundTripLearner,
+              newLearner,
+            },
+            testInfo,
+          ) => {
+            void studioAuthorSession;
+            const slot = `LU${index}${letters}W${testInfo.parallelIndex}R${testInfo.retry}`;
+            await resyncStudioAuthor();
+            const testCase = await prepareCase(page.request, config, row, slot, newLearner);
+            const { courseKey } = testCase;
+            const actor = roundTripLearner;
+            const ctx = {
+              config,
+              author: page.request,
+              adminLms,
+              courseKey,
+              org:
+                testCase.org ?? config.org ?? courseKey.slice('course-v1:'.length).split('+')[0]!,
+              mode: modeOf(authzMigrationMode),
+              actor,
+            };
+            const setup = await setUpRow(row, ctx);
+            try {
               await expect
-                .poll(() => TAB_READERS[tab](actor.page, config, testCase), {
-                  message: `${tab} controls`,
+                .poll(() => checked.read(actor.page, config, testCase), {
+                  message: `${checked.tab} controls of ${letters}`,
                   timeout: TIMEOUTS.rbacMigration,
                 })
-                .toEqual(MAIN_CONTROLS[tab]);
+                .toEqual(checked.expected);
+            } finally {
+              await tearDownRow(ctx, setup);
             }
-          } finally {
-            await tearDownRow(ctx, setup);
-          }
-        },
-      );
+          },
+        );
+      });
     });
   },
 );

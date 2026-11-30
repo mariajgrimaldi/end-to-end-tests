@@ -27,7 +27,7 @@ import {
   tearDownRow,
   type RowSetupContext,
 } from './helpers';
-import { rowName, rowsFor, type ActionId, type MatrixRow } from './role-matrix';
+import { behavesAsLegacy, rowName, rowsFor, type ActionId, type MatrixRow } from './role-matrix';
 
 /**
  * Cohort management and the other consumers of the cohort endpoints, for every
@@ -37,8 +37,9 @@ import { rowName, rowsFor, type ActionId, type MatrixRow } from './role-matrix';
  *
  * Each case puts one actor in one role on a course of its own, with cohorts on,
  * one cohort and one enrolled learner in it, all written by the worker author
- * before the role and the flag are set up. The actor then runs every request
- * of the three actions, and each request is read through `readActions`:
+ * before the role and the flag are set up. Each test checks one of the three
+ * actions: the actor runs that action's requests, and each request is read
+ * through `readActions`:
  *
  * - L, through the v1 cohorts API the Cohorts tab calls: list the cohorts,
  *   create one, remove the learner from the cohort and add them back.
@@ -232,6 +233,33 @@ function expectedCohortRequests(
   );
 }
 
+/** The actions this spec checks, one capability test each, so one action's failure does not hide another's result. */
+const COHORT_ACTIONS = ['L', 'O', 'P'] as const satisfies readonly ActionId[];
+
+type CohortAction = (typeof COHORT_ACTIONS)[number];
+
+/** What each action lets the actor do, as the API test titles name it. */
+const API_CAPABILITY: Readonly<Record<CohortAction, string>> = {
+  L: 'lists, creates and fills cohorts',
+  O: 'views and changes the Studio cohort settings',
+  P: 'uploads a cohort CSV',
+};
+
+/**
+ * A capability test's title. On the AuthZ path, a cell that keeps its role's
+ * `master` result is marked, so a reader knows AuthZ does not decide it.
+ */
+function capabilityTitle(row: MatrixRow, capability: string, action: ActionId): string {
+  const title = `${rowName(row)} ${capability} (${action})`;
+  return row.path === 'authz' && behavesAsLegacy(row, action)
+    ? `${title} [not migrated, behaves as on master]`
+    : title;
+}
+
+/**
+ * One test per row and per action of L, O and P, so each action gets its own
+ * pass or fail. Each test sends only the requests of its action.
+ */
 for (const path of ['legacy', 'authz'] as const) {
   test.describe(
     `Instructor dashboard cohorts, ${path} path`,
@@ -240,54 +268,56 @@ for (const path of ['legacy', 'authz'] as const) {
       test.describe.configure({ timeout: TIMEOUTS.contentTest });
 
       rowsFor(path).forEach((row: MatrixRow, index) => {
-        test(
-          `${rowName(row)} cohort actions follow the matrix`,
-          { tag: ['@regression', ...modeTags(row)] },
-          async (
-            {
-              page,
-              config,
-              adminLms,
-              authzMigrationMode,
-              studioAuthorSession,
-              resyncStudioAuthor,
-              roundTripLearner,
-              newLearner,
-            },
-            testInfo,
-          ) => {
-            void studioAuthorSession;
-            const slot = `C${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
-            await resyncStudioAuthor();
-            const { ctx, cohort, learner } = await prepareCase(row, slot, {
-              author: page.request,
-              config,
-              adminLms,
-              mode: modeOf(authzMigrationMode),
-              actor: roundTripLearner,
-              learner: await newLearner(),
-            });
-            const setup = await setUpRow(row, ctx);
-            try {
-              const actor = roundTripLearner.request;
-              const csrfToken = await fetchCsrfToken(actor, config);
-              const requests = cohortRequests(
-                actor,
+        for (const action of COHORT_ACTIONS) {
+          test(
+            `${capabilityTitle(row, API_CAPABILITY[action], action)}`,
+            { tag: ['@regression', ...modeTags(row)] },
+            async (
+              {
+                page,
                 config,
-                ctx.courseKey,
-                cohort,
-                learner,
-                slot,
-                csrfToken,
-              );
-              expect(await readCohortRequests(requests)).toEqual(
-                expectedCohortRequests(row, requests),
-              );
-            } finally {
-              await tearDownRow(ctx, setup);
-            }
-          },
-        );
+                adminLms,
+                authzMigrationMode,
+                studioAuthorSession,
+                resyncStudioAuthor,
+                roundTripLearner,
+                newLearner,
+              },
+              testInfo,
+            ) => {
+              void studioAuthorSession;
+              const slot = `C${path[0]}${index}${action}W${testInfo.parallelIndex}R${testInfo.retry}`;
+              await resyncStudioAuthor();
+              const { ctx, cohort, learner } = await prepareCase(row, slot, {
+                author: page.request,
+                config,
+                adminLms,
+                mode: modeOf(authzMigrationMode),
+                actor: roundTripLearner,
+                learner: await newLearner(),
+              });
+              const setup = await setUpRow(row, ctx);
+              try {
+                const actor = roundTripLearner.request;
+                const csrfToken = await fetchCsrfToken(actor, config);
+                const requests = cohortRequests(
+                  actor,
+                  config,
+                  ctx.courseKey,
+                  cohort,
+                  learner,
+                  slot,
+                  csrfToken,
+                ).filter((request) => request.action === action);
+                expect(await readCohortRequests(requests)).toEqual(
+                  expectedCohortRequests(row, requests),
+                );
+              } finally {
+                await tearDownRow(ctx, setup);
+              }
+            },
+          );
+        }
       });
     },
   );
@@ -295,8 +325,8 @@ for (const path of ['legacy', 'authz'] as const) {
 
 /**
  * What the Cohorts tab renders for one actor, with cohorts on and the case's
- * cohort selected: the Access Denied alert, the view-only alert, and the
- * controls of action L.
+ * cohort selected: the Access Denied alert, the view-only alert, the controls
+ * of action L and the CSV upload of action P.
  */
 async function readCohortsTab(
   cohortsTab: InstructorCohortsPage,
@@ -317,12 +347,14 @@ async function readCohortsTab(
   };
 }
 
+type CohortsTabReading = Awaited<ReturnType<typeof readCohortsTab>>;
+
 /**
  * What {@link readCohortsTab} reads for a row whose cell holds. The matrix has
  * one column for viewing and managing cohorts, so a row that may view them may
  * also manage them, and no row sees the view-only alert on this tab.
  */
-function expectedCohortsTab(row: MatrixRow) {
+function expectedCohortsTab(row: MatrixRow): CohortsTabReading {
   const view = row.actions.L;
   const manage = row.actions.L;
   const count = (shown: boolean) => (shown ? 1 : 0);
@@ -339,10 +371,45 @@ function expectedCohortsTab(row: MatrixRow) {
 }
 
 /**
+ * The tab's controls each UI capability test reads. L decides whether the tab
+ * opens at all, so its test also owns the Access Denied and view-only alerts.
+ */
+const UI_CONTROLS: Readonly<Record<'L' | 'P', readonly (keyof CohortsTabReading)[]>> = {
+  L: [
+    'accessDenied',
+    'viewOnlyAlert',
+    'cohortPicker',
+    'cohortSettings',
+    'addCohort',
+    'disableCohorts',
+    'manageLearners',
+  ],
+  P: ['csvUpload'],
+};
+
+/** What each UI capability test checks, as its title names it. */
+const UI_CAPABILITY: Readonly<Record<'L' | 'P', string>> = {
+  L: 'sees the cohort controls its cell allows',
+  P: 'sees the cohort CSV upload its cell allows',
+};
+
+/** Keeps only the `controls` of a tab reading, so a capability test compares its own controls. */
+function pickControls(
+  reading: CohortsTabReading,
+  controls: readonly (keyof CohortsTabReading)[],
+): Partial<CohortsTabReading> {
+  return Object.fromEntries(controls.map((control) => [control, reading[control]]));
+}
+
+/**
  * The Cohorts tab's controls with the flag on (T-36, T-37), for every row that
- * opens the dashboard. A row without action L gets the tab's Access Denied
- * alert and none of its controls. The MFE gates the controls only where AuthZ
- * is enabled for the course, so the legacy path has no UI case here.
+ * opens the dashboard, one test for the controls of L and one for the CSV
+ * upload of P. A row without action L gets the tab's Access Denied alert and
+ * none of its controls. The MFE gates the controls only where AuthZ is enabled
+ * for the course, so the legacy path has no UI case here.
+ *
+ * The CSV upload sits in the cohort card that only L opens, and its expected
+ * count still comes from L, as {@link expectedCohortsTab} has it.
  */
 test.describe(
   'Instructor dashboard cohorts tab, authz path',
@@ -352,46 +419,51 @@ test.describe(
 
     const opensDashboard = rowsFor('authz').filter((row) => row.tabs !== undefined);
     opensDashboard.forEach((row: MatrixRow, index) => {
-      test(
-        `${rowName(row)} sees the cohort controls its cell allows`,
-        { tag: ['@regression', ...modeTags(row)] },
-        async (
-          {
-            page,
-            config,
-            adminLms,
-            authzMigrationMode,
-            studioAuthorSession,
-            resyncStudioAuthor,
-            roundTripLearner,
-            newLearner,
+      for (const action of ['L', 'P'] as const) {
+        test(
+          `${capabilityTitle(row, UI_CAPABILITY[action], action)}`,
+          { tag: ['@regression', ...modeTags(row)] },
+          async (
+            {
+              page,
+              config,
+              adminLms,
+              authzMigrationMode,
+              studioAuthorSession,
+              resyncStudioAuthor,
+              roundTripLearner,
+              newLearner,
+            },
+            testInfo,
+          ) => {
+            void studioAuthorSession;
+            const slot = `CU${index}${action}W${testInfo.parallelIndex}R${testInfo.retry}`;
+            await resyncStudioAuthor();
+            const { ctx, cohort } = await prepareCase(row, slot, {
+              author: page.request,
+              config,
+              adminLms,
+              mode: modeOf(authzMigrationMode),
+              actor: roundTripLearner,
+              learner: await newLearner(),
+            });
+            const setup = await setUpRow(row, ctx);
+            try {
+              const cohortsTab = new InstructorCohortsPage(roundTripLearner.page, config);
+              const controls = UI_CONTROLS[action];
+              await expect
+                .poll(
+                  async () =>
+                    pickControls(await readCohortsTab(cohortsTab, ctx.courseKey, cohort), controls),
+                  { timeout: TIMEOUTS.rbacMigration },
+                )
+                .toEqual(pickControls(expectedCohortsTab(row), controls));
+            } finally {
+              await tearDownRow(ctx, setup);
+            }
           },
-          testInfo,
-        ) => {
-          void studioAuthorSession;
-          const slot = `CU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
-          await resyncStudioAuthor();
-          const { ctx, cohort } = await prepareCase(row, slot, {
-            author: page.request,
-            config,
-            adminLms,
-            mode: modeOf(authzMigrationMode),
-            actor: roundTripLearner,
-            learner: await newLearner(),
-          });
-          const setup = await setUpRow(row, ctx);
-          try {
-            const cohortsTab = new InstructorCohortsPage(roundTripLearner.page, config);
-            await expect
-              .poll(() => readCohortsTab(cohortsTab, ctx.courseKey, cohort), {
-                timeout: TIMEOUTS.rbacMigration,
-              })
-              .toEqual(expectedCohortsTab(row));
-          } finally {
-            await tearDownRow(ctx, setup);
-          }
-        },
-      );
+        );
+      }
     });
   },
 );

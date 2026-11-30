@@ -1,32 +1,31 @@
-import type { APIRequestContext, APIResponse } from '@playwright/test';
+import type { APIRequestContext, APIResponse, Page } from '@playwright/test';
 
-import { expect, test } from '../../../src/fixtures';
+import { expect, test, type TestFixtures, type WorkerFixtures } from '../../../src/fixtures';
 import { TIMEOUTS, getRunId, type AppConfig } from '../../../src/config';
 import { CSRF_HEADER, fetchCsrfToken, instructorApiBase } from '../../../src/api';
 import { InstructorGradingPage } from '../../../src/pages/lms/instructor/grading.page';
-import { submitProblem, type MigrationMode, type MigrationModeProbe } from '../../../src/steps';
+import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
 import { migrationCourse, newOrgName } from '../transition/helpers';
 import {
   addCaseContent,
   expectedOutcomes,
   learnerSearchProbe,
-  outcomeOf,
   readActions,
   type ActionOutcome,
   type CaseLearner,
 } from './case-setup';
 import { issue, knownGap } from '../../../src/reporting';
 import { DASHBOARD_AUTHZ_TAGS, needsOwnOrg, setUpRow, tearDownRow } from './helpers';
-import { rowName, rowsFor, type ActionId, type MatrixRow } from './role-matrix';
+import { behavesAsLegacy, rowName, rowsFor, type ActionId, type MatrixRow } from './role-matrix';
 
 /**
  * The Grading tab and the two instructor-only grading actions of the v1 API,
  * with `authz.enable_course_authoring` off and on (FR-5 and FR-11 of the
- * openedx-authz#485 e2e spec; actions I, J, M and N of the role matrix).
+ * openedx-authz#485 e2e spec; actions R, I, J, M and N of the role matrix).
  *
  * Each case puts one actor in one role on a course of its own, with a graded
- * problem a learner has answered wrong, and sends every request the Grading
- * tab sends for that learner and problem, plus the two v1 requests. The
+ * problem a learner has answered wrong, and sends the requests of one action
+ * for that learner and problem, so every action passes or fails on its own. The
  * outcome is the authorization result of each request, so the background
  * tasks that rescoring, overriding and the All Learners actions queue are not
  * awaited.
@@ -86,11 +85,11 @@ interface GradingRequest {
 }
 
 /**
- * The v2 requests the MFE sends from the Single Learner (I) and All Learners (J)
- * tools (`src/grading/data/api.ts`), in the order a case sends them: the single
- * reset and the delete need the learner's state, so the delete comes last.
+ * The v2 requests the MFE sends from the Single Learner tools (action I,
+ * `src/grading/data/api.ts`), in the order a case sends them: the reset, rescore
+ * and override need the learner's state, so the delete comes last.
  */
-function tabRequests(
+function singleLearnerRequests(
   actor: APIRequestContext,
   config: AppConfig,
   courseKey: string,
@@ -100,73 +99,160 @@ function tabRequests(
   const forLearner = `?${new URLSearchParams({ learner: learner.identity.username })}`;
   return [
     {
-      label: 'I reset attempts',
+      label: 'reset attempts',
       action: 'I',
       probe: writeProbe(actor, config, 'POST', `${base}/attempts/reset${forLearner}`),
     },
     {
-      label: 'I rescore',
+      label: 'rescore',
       action: 'I',
       probe: writeProbe(actor, config, 'POST', `${base}/scores/rescore${forLearner}`),
     },
     {
-      label: 'I override score',
+      label: 'override score',
       action: 'I',
       probe: writeProbe(actor, config, 'PUT', `${base}/scores${forLearner}`, {
         json: { score: 1 },
       }),
     },
     {
-      label: 'I delete state',
+      label: 'delete state',
       action: 'I',
       probe: writeProbe(actor, config, 'DELETE', `${base}/state${forLearner}`),
     },
+  ];
+}
+
+/** The v2 requests the MFE sends from the All Learners tools (action J). */
+function allLearnersRequests(
+  actor: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+  { problemKey }: GradingTarget,
+): readonly GradingRequest[] {
+  const base = `${instructorApiBase(config, courseKey)}/${problemKey}/grading`;
+  return [
     {
-      label: 'J reset attempts',
+      label: 'reset attempts',
       action: 'J',
       probe: writeProbe(actor, config, 'POST', `${base}/attempts/reset`),
     },
     {
-      label: 'J rescore',
+      label: 'rescore',
       action: 'J',
       probe: writeProbe(actor, config, 'POST', `${base}/scores/rescore`),
     },
   ];
 }
 
+/** The v1 URL of an instructor API view, which M and N call. */
+function v1Url(config: AppConfig, courseKey: string, view: string): string {
+  return `${config.baseUrls.lms}/courses/${courseKey}/instructor/api/${view}`;
+}
+
 /**
- * The two v1 requests of FR-11: deleting the learner's state through
- * `reset_student_attempts` with `delete_module` (M), and rescoring the
- * entrance exam (N) of the case's course.
+ * The v1 request of FR-11 for action M: deleting the learner's state through
+ * `reset_student_attempts` with `delete_module`.
  */
-function v1Requests(
+function deleteStateV1Requests(
   actor: APIRequestContext,
   config: AppConfig,
   courseKey: string,
   { learner, problemKey }: GradingTarget,
 ): readonly GradingRequest[] {
-  const base = `${config.baseUrls.lms}/courses/${courseKey}/instructor/api`;
-  const student = learner.identity.username;
   return [
     {
-      label: 'M',
+      label: 'delete state',
       action: 'M',
-      probe: writeProbe(actor, config, 'POST', `${base}/reset_student_attempts`, {
+      probe: writeProbe(actor, config, 'POST', v1Url(config, courseKey, 'reset_student_attempts'), {
         form: {
           problem_to_reset: problemKey,
-          unique_student_identifier: student,
+          unique_student_identifier: learner.identity.username,
           delete_module: 'true',
         },
       }),
     },
+  ];
+}
+
+/** The v1 request of FR-11 for action N: rescoring the entrance exam of the case's course. */
+function entranceExamRequests(
+  actor: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+  { learner }: GradingTarget,
+): readonly GradingRequest[] {
+  return [
     {
-      label: 'N',
+      label: 'rescore entrance exam',
       action: 'N',
-      probe: writeProbe(actor, config, 'POST', `${base}/rescore_entrance_exam`, {
-        form: { unique_student_identifier: student },
+      probe: writeProbe(actor, config, 'POST', v1Url(config, courseKey, 'rescore_entrance_exam'), {
+        form: { unique_student_identifier: learner.identity.username },
       }),
     },
   ];
+}
+
+/** The learner search the Grading tab sends before any learner tool (action R). */
+function learnerSearchRequests(
+  actor: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+  { learner }: GradingTarget,
+): readonly GradingRequest[] {
+  return [
+    {
+      label: 'search',
+      action: 'R',
+      probe: learnerSearchProbe(actor, config, courseKey, learner),
+    },
+  ];
+}
+
+/**
+ * One capability of the API cases: a matrix action, what it does as a title
+ * reads it, and the requests that exercise it. Each gets its own test, so a
+ * difference on one action does not hide the result of the others.
+ */
+interface GradingCapability {
+  readonly action: ActionId;
+  readonly does: string;
+  readonly requests: (
+    actor: APIRequestContext,
+    config: AppConfig,
+    courseKey: string,
+    target: GradingTarget,
+  ) => readonly GradingRequest[];
+}
+
+/** The capabilities of the API cases, in matrix order of the tab's flow. */
+const API_CAPABILITIES: readonly GradingCapability[] = [
+  { action: 'R', does: 'searches the learner', requests: learnerSearchRequests },
+  { action: 'I', does: 'runs the Single Learner grading actions', requests: singleLearnerRequests },
+  { action: 'J', does: 'runs the All Learners grading actions', requests: allLearnersRequests },
+  {
+    action: 'M',
+    does: "deletes the learner's problem state through the v1 API",
+    requests: deleteStateV1Requests,
+  },
+  {
+    action: 'N',
+    does: 'rescores the entrance exam through the v1 API',
+    requests: entranceExamRequests,
+  },
+];
+
+/**
+ * A capability test's title. On the AuthZ path, a row whose result for the
+ * action is its role's result on `master` says so, so the report does not read
+ * it as an AuthZ check.
+ */
+function capabilityTitle(row: MatrixRow, does: string, action: ActionId): string {
+  const legacy =
+    row.path === 'authz' && behavesAsLegacy(row, action)
+      ? ' [not migrated, behaves as on master]'
+      : '';
+  return `${rowName(row)} ${does} (${action})${legacy}`;
 }
 
 /** Sends each request in order and reads its outcome, keyed by its label. */
@@ -208,13 +294,21 @@ const BULK_DENIAL_GAP: GradingGap = {
   issue: 'https://github.com/openedx/openedx-platform/pull/39366',
 };
 
-/** The known gaps a row's API case runs into. */
-function gradingGaps(row: MatrixRow): GradingGap[] {
+/**
+ * The known gaps a row's API case for `action` runs into. The bulk denial gap
+ * concerns the All Learners requests only, so it marks the J case alone.
+ */
+function gradingGaps(row: MatrixRow, action: ActionId): GradingGap[] {
   const gaps: GradingGap[] = [];
-  if (row.actions.I && !row.actions.J) gaps.push(BULK_DENIAL_GAP);
+  if (action === 'J' && row.actions.I && !row.actions.J) gaps.push(BULK_DENIAL_GAP);
   return gaps;
 }
 
+/**
+ * One API test per row and capability, so each of R, I, J, M and N passes or
+ * fails on its own. Every test builds the same course content, so the setup
+ * does not depend on which capability the test checks.
+ */
 for (const path of ['legacy', 'authz'] as const) {
   test.describe(
     `Instructor dashboard grading, ${path} path`,
@@ -223,91 +317,83 @@ for (const path of ['legacy', 'authz'] as const) {
       test.describe.configure({ timeout: TIMEOUTS.contentTest });
 
       rowsFor(path).forEach((row: MatrixRow, index) => {
-        test(
-          `${rowName(row)} searches learners and runs the grading actions as its row allows`,
-          {
-            tag: ['@regression', ...modeTags(row)],
-            annotation: gradingGaps(row).flatMap((gap) => [knownGap(gap.reason), issue(gap.issue)]),
-          },
-          async (
+        for (const { action, does, requests } of API_CAPABILITIES) {
+          const gaps = gradingGaps(row, action);
+
+          test(
+            `${capabilityTitle(row, does, action)}`,
             {
-              page,
-              config,
-              adminLms,
-              authzMigrationMode,
-              studioAuthorSession,
-              resyncStudioAuthor,
-              roundTripLearner,
-              newLearner,
+              tag: ['@regression', ...modeTags(row)],
+              annotation: gaps.flatMap((gap) => [knownGap(gap.reason), issue(gap.issue)]),
             },
-            testInfo,
-          ) => {
-            const gaps = gradingGaps(row);
-            test.fail(gaps.length > 0, gaps.map((gap) => `${gap.reason}: ${gap.issue}`).join('; '));
-            void studioAuthorSession;
-            const slot = `G${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
-            const org = orgFor(row, slot);
-            await resyncStudioAuthor();
-            const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
-            const learner = await newLearner();
-            const content = await addCaseContent(page.request, config, courseKey, slot, {
-              learner,
-              gradedProblem: true,
-              entranceExam: true,
-            });
-            const { problem } = content.graded!;
-            const actor = roundTripLearner;
-            const ctx = {
-              config,
-              author: page.request,
-              adminLms,
-              courseKey,
-              org: org ?? config.org ?? courseKey.slice('course-v1:'.length).split('+')[0]!,
-              mode: modeOf(authzMigrationMode),
-              actor,
-            };
-            const setup = await setUpRow(row, ctx);
-            try {
-              const target = { learner, problemKey: problem.usageKey };
-              const tab = tabRequests(actor.request, config, courseKey, target);
-              const v1 = v1Requests(actor.request, config, courseKey, target);
-
-              const search = await outcomeOf(
-                'I',
-                await learnerSearchProbe(actor.request, config, courseKey, learner)(),
+            async (
+              {
+                page,
+                config,
+                adminLms,
+                authzMigrationMode,
+                studioAuthorSession,
+                resyncStudioAuthor,
+                roundTripLearner,
+                newLearner,
+              },
+              testInfo,
+            ) => {
+              test.fail(
+                gaps.length > 0,
+                gaps.map((gap) => `${gap.reason}: ${gap.issue}`).join('; '),
               );
-              const tabReadings = await readRequests(tab);
-              // The delete of action I removes the learner's state, which M deletes
-              // again, so the learner answers once more before the v1 requests.
-              await submitProblem(learner.request, config, courseKey, problem, problem.incorrect);
-              const v1Readings = await readRequests(v1);
-
-              expect({ search, ...tabReadings, ...v1Readings }).toEqual({
-                search: row.actions.R ? 'allowed' : 'denied',
-                ...expectedRequests(row, tab),
-                ...expectedRequests(row, v1),
+              void studioAuthorSession;
+              const slot = `G${path[0]}${action}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+              const org = orgFor(row, slot);
+              await resyncStudioAuthor();
+              const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
+              const learner = await newLearner();
+              const content = await addCaseContent(page.request, config, courseKey, slot, {
+                learner,
+                gradedProblem: true,
+                entranceExam: true,
               });
-            } finally {
-              await tearDownRow(ctx, setup);
-            }
-          },
-        );
+              const { problem } = content.graded!;
+              const actor = roundTripLearner;
+              const ctx = {
+                config,
+                author: page.request,
+                adminLms,
+                courseKey,
+                org: org ?? config.org ?? courseKey.slice('course-v1:'.length).split('+')[0]!,
+                mode: modeOf(authzMigrationMode),
+                actor,
+              };
+              const setup = await setUpRow(row, ctx);
+              try {
+                const sent = requests(actor.request, config, courseKey, {
+                  learner,
+                  problemKey: problem.usageKey,
+                });
+                expect(await readRequests(sent)).toEqual(expectedRequests(row, sent));
+              } finally {
+                await tearDownRow(ctx, setup);
+              }
+            },
+          );
+        }
       });
     },
   );
 }
 
 /**
- * What a row sees on the Grading tab with the flag on (T-36, T-37, T-26). The
- * learner tools, their five Single Learner cards and Pending Tasks need
- * `courses.manage_learner_grading` (action I), the three All Learners cards
- * belong to action J, and a row offered the tab without action I sees the
- * view-only alert instead. View Gradebook needs `courses.view_gradebook`, which
- * every row with action I holds and Course Editor and Course Auditor do not
- * (`role-matrix.md`, note 3). Every row offered the tab sees the overflow menu
- * with the Course Grading Settings link. No row sees the Access Denied alert or
- * an error dialog, so the unmigrated `list_instructor_tasks` behind Pending
- * Tasks does not break the tab for Course Editor and Course Auditor (T-26).
+ * What a row sees on the Grading tab on load with the flag on (T-36, T-37,
+ * T-26), which action I decides. The learner tools, their five Single Learner
+ * cards and Pending Tasks need `courses.manage_learner_grading` (action I), and
+ * a row offered the tab without action I sees the view-only alert instead. View
+ * Gradebook needs `courses.view_gradebook`, which every row with action I holds
+ * and Course Editor and Course Auditor do not (`role-matrix.md`, note 3). Every
+ * row offered the tab sees the overflow menu with the Course Grading Settings
+ * link. No row sees the Access Denied alert or an error dialog, so the
+ * unmigrated `list_instructor_tasks` behind Pending Tasks does not break the tab
+ * for Course Editor and Course Auditor (T-26).
  */
 function expectedControls(row: MatrixRow) {
   const manage = row.actions.I;
@@ -337,6 +423,55 @@ async function readControls(grading: InstructorGradingPage) {
   };
 }
 
+/** The fixtures a UI case needs to put its actor in a role and open the Grading tab. */
+type GradingTabFixtures = Pick<
+  TestFixtures,
+  'config' | 'adminLms' | 'resyncStudioAuthor' | 'roundTripLearner'
+> &
+  Pick<WorkerFixtures, 'authzMigrationMode'> & { readonly page: Page };
+
+/**
+ * Puts the actor in the row's role on a course of its own and opens the Grading
+ * tab as the actor. Runs `check` once the tab has resolved the actor's
+ * permissions, and removes the role again whatever `check` does, so each UI case
+ * shares this setup and keeps only its own assertions.
+ */
+async function withGradingTab(
+  fixtures: GradingTabFixtures,
+  row: MatrixRow,
+  slot: string,
+  check: (grading: InstructorGradingPage) => Promise<void>,
+): Promise<void> {
+  const { page, config, adminLms, authzMigrationMode, resyncStudioAuthor, roundTripLearner } =
+    fixtures;
+  const org = orgFor(row, slot);
+  await resyncStudioAuthor();
+  const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
+  const actor = roundTripLearner;
+  const ctx = {
+    config,
+    author: page.request,
+    adminLms,
+    courseKey,
+    org: org ?? config.org ?? courseKey.slice('course-v1:'.length).split('+')[0]!,
+    mode: modeOf(authzMigrationMode),
+    actor,
+  };
+  const setup = await setUpRow(row, ctx);
+  try {
+    const grading = new InstructorGradingPage(actor.page, config);
+    await grading.goto(courseKey, 'grading');
+    await grading.waitForPermissions();
+    await check(grading);
+  } finally {
+    await tearDownRow(ctx, setup);
+  }
+}
+
+/**
+ * Two UI tests per row offered the Grading tab: the controls action I gates,
+ * and the All Learners cards of action J, so each passes or fails on its own.
+ */
 test.describe('Instructor dashboard grading controls', { tag: [...DASHBOARD_AUTHZ_TAGS] }, () => {
   test.describe.configure({ timeout: TIMEOUTS.contentTest });
 
@@ -344,7 +479,7 @@ test.describe('Instructor dashboard grading controls', { tag: [...DASHBOARD_AUTH
     .filter((row) => row.tabs?.includes('grading'))
     .forEach((row: MatrixRow, index) => {
       test(
-        `${rowName(row)} sees the Grading controls its row allows`,
+        `${capabilityTitle(row, 'sees the Single Learner grading controls its row allows', 'I')}`,
         { tag: ['@regression', ...modeTags(row)] },
         async (
           {
@@ -359,38 +494,52 @@ test.describe('Instructor dashboard grading controls', { tag: [...DASHBOARD_AUTH
           testInfo,
         ) => {
           void studioAuthorSession;
-          const slot = `GU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
-          const org = orgFor(row, slot);
-          await resyncStudioAuthor();
-          const courseKey = await migrationCourse(page.request, config, getRunId(), slot, org);
-          const actor = roundTripLearner;
-          const ctx = {
+          const slot = `GUI${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          const fixtures = {
+            page,
             config,
-            author: page.request,
             adminLms,
-            courseKey,
-            org: org ?? config.org ?? courseKey.slice('course-v1:'.length).split('+')[0]!,
-            mode: modeOf(authzMigrationMode),
-            actor,
+            authzMigrationMode,
+            resyncStudioAuthor,
+            roundTripLearner,
           };
-          const setup = await setUpRow(row, ctx);
-          try {
-            const grading = new InstructorGradingPage(actor.page, config);
-            await grading.goto(courseKey, 'grading');
-            await grading.waitForPermissions();
+          await withGradingTab(fixtures, row, slot, async (grading) => {
             await expect.poll(() => readControls(grading)).toEqual(expectedControls(row));
-
-            await grading.showAllLearnersTools();
             await grading.openGradingMenu();
-            await expect
-              .poll(async () => ({
-                allLearnersCards: await grading.actionCards.count(),
-                gradingSettingsLink: await grading.studioGradingLink.count(),
-              }))
-              .toEqual({ allLearnersCards: row.actions.J ? 3 : 0, gradingSettingsLink: 1 });
-          } finally {
-            await tearDownRow(ctx, setup);
-          }
+            await expect.poll(() => grading.studioGradingLink.count()).toBe(1);
+          });
+        },
+      );
+
+      test(
+        `${capabilityTitle(row, 'sees the All Learners grading controls its row allows', 'J')}`,
+        { tag: ['@regression', ...modeTags(row)] },
+        async (
+          {
+            page,
+            config,
+            adminLms,
+            authzMigrationMode,
+            studioAuthorSession,
+            resyncStudioAuthor,
+            roundTripLearner,
+          },
+          testInfo,
+        ) => {
+          void studioAuthorSession;
+          const slot = `GUJ${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          const fixtures = {
+            page,
+            config,
+            adminLms,
+            authzMigrationMode,
+            resyncStudioAuthor,
+            roundTripLearner,
+          };
+          await withGradingTab(fixtures, row, slot, async (grading) => {
+            await grading.showAllLearnersTools();
+            await expect.poll(() => grading.actionCards.count()).toBe(row.actions.J ? 3 : 0);
+          });
         },
       );
     });
