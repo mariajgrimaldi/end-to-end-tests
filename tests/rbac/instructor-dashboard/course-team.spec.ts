@@ -55,6 +55,21 @@ const FORUM_ROLE: CourseTeamRoleV2 = 'Moderator';
 const TEAM_ACTIONS: readonly ActionId[] = ['F', 'G', 'H'];
 const MANAGE_ACTIONS: readonly ActionId[] = ['G', 'H'];
 
+const FORUM_ROLE_GAP_ISSUE = 'https://github.com/openedx/openedx-platform/pull/39365';
+
+/**
+ * IDASH-04-1. The forum roles (H) are not migrated, so a row keeps its legacy
+ * result there, but #39365 checks `courses.manage_course_team` before every
+ * write to the team endpoint, forum roles included. With the flag on, a row
+ * allowed H and not G (a Discussion Admin migrated to Course Staff, the Admin
+ * role left unmigrated) is refused the forum roles.
+ */
+function forumRoleGap(row: MatrixRow): string | undefined {
+  return row.path === 'authz' && row.actions.H && !row.actions.G
+    ? 'IDASH-04-1: forum role writes need courses.manage_course_team with the flag on'
+    : undefined;
+}
+
 /** The fixtures every case of this spec takes. */
 interface CaseFixtures {
   readonly page: Page;
@@ -175,9 +190,14 @@ for (const path of ['legacy', 'authz'] as const) {
       test.describe.configure({ timeout: TIMEOUTS.contentTest });
 
       rowsFor(path).forEach((row: MatrixRow, index) => {
+        const gap = forumRoleGap(row);
+
         test(
           `${rowName(row)} lists and manages the team as the matrix allows`,
-          { tag: ['@regression', ...modeTags(row)] },
+          {
+            tag: ['@regression', ...modeTags(row)],
+            annotation: gap ? [knownGap(gap), issue(FORUM_ROLE_GAP_ISSUE)] : [],
+          },
           async (
             {
               page,
@@ -191,6 +211,7 @@ for (const path of ['legacy', 'authz'] as const) {
             },
             testInfo,
           ) => {
+            test.fail(gap !== undefined, `${gap}: ${FORUM_ROLE_GAP_ISSUE}`);
             void studioAuthorSession;
             const slot = `CT${path[0]}${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
             const target = await newLearner();
@@ -276,71 +297,6 @@ test.describe(
           await expect
             .poll(readEscalation, { timeout: TIMEOUTS.rbacMigration })
             .toEqual({ escalation: 'denied', actorRoles: [COURSE_ROLE] });
-        });
-      },
-    );
-
-    /**
-     * T-13: a Discussion Admin migrated to Course Staff keeps managing the forum
-     * roles with the flag on, as the product intends. #39365 checks
-     * `courses.manage_course_team` before any write, which Course Staff lacks, so
-     * both requests are refused today.
-     */
-    const discussionAdmin = rowsFor('authz').find(
-      (candidate) => candidate.role === 'discussionAdmin',
-    )!;
-
-    test(
-      'a migrated Discussion Admin adds and removes forum roles',
-      {
-        tag: ['@regression', ...modeTags(discussionAdmin)],
-        annotation: [
-          knownGap(
-            'IDASH-04-1: a Discussion Admin migrated to Course Staff loses forum role management, because #39365 requires courses.manage_course_team for every write',
-          ),
-          issue('https://github.com/openedx/openedx-platform/pull/39365'),
-        ],
-      },
-      async (
-        {
-          page,
-          config,
-          adminLms,
-          authzMigrationMode,
-          studioAuthorSession,
-          resyncStudioAuthor,
-          roundTripLearner,
-          newLearner,
-        },
-        testInfo,
-      ) => {
-        test.fail(
-          true,
-          'IDASH-04-1: forum role writes need courses.manage_course_team: https://github.com/openedx/openedx-platform/pull/39365',
-        );
-        void studioAuthorSession;
-        const slot = `CTD${testInfo.parallelIndex}R${testInfo.retry}`;
-        const target = await newLearner();
-        const fixtures = {
-          page,
-          config,
-          adminLms,
-          authzMigrationMode,
-          resyncStudioAuthor,
-          roundTripLearner,
-        };
-        await withRowCourse(fixtures, discussionAdmin, slot, async ({ courseKey }) => {
-          const probes = teamProbes(roundTripLearner.request, config, courseKey, target);
-          const forumOnly = {
-            added: { F: probes.added.F, H: probes.added.H },
-            removed: { H: probes.removed.H },
-          };
-          await expect
-            .poll(() => readTeamActions(forumOnly), { timeout: TIMEOUTS.rbacMigration })
-            .toEqual({
-              added: { F: 'allowed', H: 'allowed' },
-              removed: { H: 'allowed' },
-            });
         });
       },
     );

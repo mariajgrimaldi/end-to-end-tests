@@ -90,6 +90,41 @@ export type MatrixRole =
 /** The migration mode a row needs, when it holds in one mode only. */
 export type MigrationModeTag = '@authz-auto-migration' | '@authz-manual-migration';
 
+type Cells = Readonly<Record<ActionId, boolean>>;
+
+/**
+ * The PR that moves each action to AuthZ, or `null` when no PR migrates it.
+ * An action that is not migrated behaves as it does on `master`, flag on or
+ * off, so every row gets its role's legacy result there.
+ *
+ * The forum roles (H) are not part of the migration (openedx-authz#485),
+ * although they are added and removed through the Course Team endpoint that
+ * #39365 migrates. M and N are v1 views the MFE does not call.
+ */
+export const ACTION_MIGRATED_BY: Readonly<Record<ActionId, string | null>> = {
+  A: '#39255',
+  B: '#39402',
+  C: '#39403',
+  D: '#39403',
+  E: '#39403',
+  F: '#39365',
+  G: '#39365',
+  H: null,
+  I: '#39366',
+  J: '#39366',
+  K: '#39362',
+  L: '#39363',
+  M: null,
+  N: null,
+  O: '#39363',
+  P: '#39363',
+};
+
+/** Whether a PR moves `action` to AuthZ. */
+export function isActionMigrated(action: ActionId): boolean {
+  return ACTION_MIGRATED_BY[action] !== null;
+}
+
 export interface MatrixRow {
   readonly role: MatrixRole;
   readonly path: DashboardPath;
@@ -103,7 +138,13 @@ export interface MatrixRow {
   /** For `migrated` and `unmigrated` rows, the legacy role that is granted first. */
   readonly legacyRole?: MatrixRole;
   readonly mode?: MigrationModeTag;
-  readonly actions: Readonly<Record<ActionId, boolean>>;
+  /**
+   * Set on an AuthZ-path row whose AuthZ role is not migrated: one of the hidden
+   * legacy roles of openedx-authz, or a role no schema defines. The platform
+   * hands such a role back to the legacy check, so it behaves as on `master`.
+   */
+  readonly notMigrated?: true;
+  readonly actions: Cells;
   /**
    * The {@link AUTHZ_TABS} the role sees, in the dashboard's order. `undefined`
    * when the role cannot open the dashboard (action A denied).
@@ -113,8 +154,17 @@ export interface MatrixRow {
   readonly note?: string;
 }
 
+/**
+ * Whether the row's result for `action` is its role's result on `master`: on
+ * the legacy path, for an action no PR migrates, and for a role that is not
+ * migrated.
+ */
+export function behavesAsLegacy(row: MatrixRow, action: ActionId): boolean {
+  return row.path === 'legacy' || !isActionMigrated(action) || row.notMigrated === true;
+}
+
 /** Parses a row of 16 `Y`/`N` cells in {@link ACTION_IDS} order. */
-function cells(row: string): Readonly<Record<ActionId, boolean>> {
+function cells(row: string): Cells {
   const values = row.replace(/\s/g, '');
   if (values.length !== ACTION_IDS.length || /[^YN]/.test(values)) {
     throw new Error(`A matrix row needs ${ACTION_IDS.length} Y/N cells, got "${row}"`);
@@ -123,6 +173,26 @@ function cells(row: string): Readonly<Record<ActionId, boolean>> {
     ActionId,
     boolean
   >;
+}
+
+/**
+ * Parses what AuthZ gives a role on the migrated actions: a `Y` or `N` cell for
+ * each action a PR migrates, and `-` for each action none does, which the row
+ * takes from its legacy cells instead.
+ */
+function authzCells(row: string): Readonly<Partial<Record<ActionId, boolean>>> {
+  const values = row.replace(/\s/g, '');
+  const valid = ACTION_IDS.every((id, index) =>
+    isActionMigrated(id) ? /[YN]/.test(values[index] ?? '') : values[index] === '-',
+  );
+  if (values.length !== ACTION_IDS.length || !valid) {
+    throw new Error(
+      `An AuthZ row needs Y/N for each migrated action and - for each other one, got "${row}"`,
+    );
+  }
+  return Object.fromEntries(
+    ACTION_IDS.filter(isActionMigrated).map((id) => [id, values[ACTION_IDS.indexOf(id)] === 'Y']),
+  );
 }
 
 const ALL_TABS: readonly AuthzTab[] = AUTHZ_TABS;
@@ -136,17 +206,25 @@ const DISCUSSION_ADMIN_TABS: readonly AuthzTab[] = [
 ];
 const READ_ONLY_TABS: readonly AuthzTab[] = ['course_team', 'grading'];
 
+/*
+ * What each legacy role gets on `master`. M is the v1 `reset_student_attempts`
+ * with `delete_module`, which checks the staff level (`GIVE_STUDENT_EXTENSION`)
+ * and asks for the instructor level only for `all_students`.
+ */
 //                         A B C D E F G H I J K L M N O P
 const LEGACY_FULL = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y');
 const LEGACY_ADMIN = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y N');
-const LEGACY_STAFF = cells('Y Y Y Y N N N N Y N Y Y N N Y N');
-const LEGACY_DISCUSSION_ADMIN = cells('Y Y Y Y N Y N Y Y N Y Y N N Y N');
+const LEGACY_STAFF = cells('Y Y Y Y N N N N Y N Y Y Y N Y N');
+const LEGACY_DISCUSSION_ADMIN = cells('Y Y Y Y N Y N Y Y N Y Y Y N Y N');
 const LEGACY_DATA_RESEARCHER = cells('Y Y N N N N N N N N N N N N N N');
 const NONE = cells('N N N N N N N N N N N N N N N N');
 
-const AUTHZ_FULL = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y');
-const AUTHZ_STAFF = cells('Y Y Y Y N Y N N Y Y Y Y N N Y Y');
-const AUTHZ_READ_ONLY = cells('Y N N N N Y N N N N N N N N N N');
+/* What AuthZ gives each role on the migrated actions. */
+//                              A B C D E F G H I J K L M N O P
+const AUTHZ_FULL = authzCells('Y Y Y Y Y Y Y - Y Y Y Y - - Y Y');
+const AUTHZ_STAFF = authzCells('Y Y Y Y N Y N - Y Y Y Y - - Y Y');
+const AUTHZ_READ_ONLY = authzCells('Y N N N N Y N - N N N N - - N N');
+const AUTHZ_NONE = authzCells('N N N N N N N - N N N N - - N N');
 
 /**
  * `role-matrix.md`, "Legacy path (flag off)". The compatibility layer reads each
@@ -183,53 +261,82 @@ const LEGACY_ROWS: readonly MatrixRow[] = (
   ] satisfies readonly Omit<MatrixRow, 'path'>[]
 ).map((row) => ({ ...row, path: 'legacy' as const }));
 
+/** An AuthZ-path row before its cells are derived. */
+interface AuthzRowSpec extends Omit<MatrixRow, 'path' | 'actions' | 'notMigrated'> {
+  /** The role's result on `master`, which the row keeps wherever AuthZ does not decide. */
+  readonly legacy: Cells;
+  /**
+   * What AuthZ gives the role on the migrated actions. Absent when the role is
+   * not migrated, so the row keeps its legacy result on every action.
+   */
+  readonly authz?: Readonly<Partial<Record<ActionId, boolean>>>;
+}
+
 /**
- * `role-matrix.md`, "AuthZ path (flag on)". Only AuthZ decides, global staff is
- * allowed everything, and the three hidden legacy AuthZ roles fall back to their
- * legacy check when AuthZ denies.
+ * The row's cells: AuthZ's answer on each migrated action of a migrated role,
+ * and the role's legacy result everywhere else.
+ */
+function authzRow({ legacy, authz, ...row }: AuthzRowSpec): MatrixRow {
+  const actions = Object.fromEntries(
+    ACTION_IDS.map((id) => [id, (isActionMigrated(id) ? authz?.[id] : undefined) ?? legacy[id]]),
+  ) as Record<ActionId, boolean>;
+  return authz === undefined
+    ? { ...row, path: 'authz', notMigrated: true, actions }
+    : { ...row, path: 'authz', actions };
+}
+
+/**
+ * `role-matrix.md`, "AuthZ path (flag on)". AuthZ decides the migrated actions
+ * of a migrated role, and global staff is allowed everything. A legacy role
+ * left unmigrated in manual mode holds no AuthZ assignment, so it is denied
+ * every migrated action and keeps its legacy result on the others.
  */
 const AUTHZ_ROWS: readonly MatrixRow[] = (
   [
-    { role: 'globalStaff', actions: AUTHZ_FULL, tabs: ALL_TABS },
-    { role: 'courseAdmin', actions: AUTHZ_FULL, tabs: ALL_TABS },
+    { role: 'globalStaff', legacy: LEGACY_FULL, authz: AUTHZ_FULL, tabs: ALL_TABS },
+    { role: 'courseAdmin', legacy: LEGACY_ADMIN, authz: AUTHZ_FULL, tabs: ALL_TABS },
     {
       role: 'orgWideCourseAdmin',
-      actions: AUTHZ_FULL,
+      legacy: LEGACY_ADMIN,
+      authz: AUTHZ_FULL,
       tabs: ALL_TABS,
       note: 'Note 4: the org scope should match the course, which no PR test covers',
     },
     {
       role: 'courseStaff',
-      actions: AUTHZ_STAFF,
+      legacy: LEGACY_STAFF,
+      authz: AUTHZ_STAFF,
       tabs: ALL_TABS,
       note: 'Notes 1 and 7: more than the Staff role (F, J, P), and the Course Team and Date Extensions tabs',
     },
-    { role: 'orgWideCourseStaff', actions: AUTHZ_STAFF, tabs: ALL_TABS },
+    { role: 'orgWideCourseStaff', legacy: LEGACY_STAFF, authz: AUTHZ_STAFF, tabs: ALL_TABS },
     {
       role: 'discussionAdmin',
       origin: 'migrated',
       legacyRole: 'discussionAdmin',
       mode: '@authz-auto-migration',
-      actions: AUTHZ_STAFF,
+      legacy: LEGACY_DISCUSSION_ADMIN,
+      authz: AUTHZ_STAFF,
       tabs: ALL_TABS,
-      note: 'Note 2: migrated to Course Staff, loses forum-role management (H)',
+      note: 'Note 2: migrated to Course Staff, and keeps forum-role management (H), which is not migrated',
     },
     {
       role: 'courseEditor',
-      actions: AUTHZ_READ_ONLY,
+      legacy: NONE,
+      authz: AUTHZ_READ_ONLY,
       tabs: READ_ONLY_TABS,
       note: 'Note 3: opens the dashboard with a read-only Course Team and the Grading tab',
     },
-    { role: 'courseAuditor', actions: AUTHZ_READ_ONLY, tabs: READ_ONLY_TABS },
-    { role: 'courseLimitedStaff', actions: LEGACY_STAFF, tabs: STAFF_TABS },
-    { role: 'courseDataResearcher', actions: LEGACY_DATA_RESEARCHER, tabs: [] },
-    { role: 'courseBetaTester', actions: NONE, tabs: undefined },
+    { role: 'courseAuditor', legacy: NONE, authz: AUTHZ_READ_ONLY, tabs: READ_ONLY_TABS },
+    { role: 'courseLimitedStaff', legacy: LEGACY_STAFF, tabs: STAFF_TABS },
+    { role: 'courseDataResearcher', legacy: LEGACY_DATA_RESEARCHER, tabs: [] },
+    { role: 'courseBetaTester', legacy: NONE, tabs: undefined },
     {
       role: 'authzCcxCoach',
       origin: 'migrated',
       legacyRole: 'ccxCoachRole',
       mode: '@authz-auto-migration',
-      actions: NONE,
+      legacy: NONE,
       tabs: undefined,
       note: 'Note 5: the migration assigns `ccx_coach`, a role no v4.0.0 schema defines',
     },
@@ -238,21 +345,23 @@ const AUTHZ_ROWS: readonly MatrixRow[] = (
       origin: 'unmigrated',
       legacyRole: 'adminRole',
       mode: '@authz-manual-migration',
-      actions: cells('N N N N N N N N N N N N Y Y N N'),
+      legacy: LEGACY_ADMIN,
+      authz: AUTHZ_NONE,
       tabs: undefined,
-      note: 'Note 6: M and N keep their legacy rule with the flag on',
+      note: 'Note 6: H, M and N keep their legacy rule with the flag on',
     },
     {
       role: 'staffRole',
       origin: 'unmigrated',
       legacyRole: 'staffRole',
       mode: '@authz-manual-migration',
-      actions: NONE,
+      legacy: LEGACY_STAFF,
+      authz: AUTHZ_NONE,
       tabs: undefined,
     },
-    { role: 'learner', actions: NONE, tabs: undefined },
-  ] satisfies readonly Omit<MatrixRow, 'path'>[]
-).map((row) => ({ ...row, path: 'authz' as const }));
+    { role: 'learner', legacy: NONE, authz: AUTHZ_NONE, tabs: undefined },
+  ] satisfies readonly AuthzRowSpec[]
+).map(authzRow);
 
 export const ROLE_MATRIX: readonly MatrixRow[] = [...LEGACY_ROWS, ...AUTHZ_ROWS];
 

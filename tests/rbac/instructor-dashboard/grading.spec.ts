@@ -223,35 +223,10 @@ const BULK_DENIAL_GAP: GradingGap = {
   issue: 'https://github.com/openedx/openedx-platform/pull/39366',
 };
 
-/**
- * IDASH-05-2. The v1 `reset_student_attempts` checks the instructor level only
- * for `all_students`, so deleting one learner's state with `delete_module` needs
- * only the staff level (`GIVE_STUDENT_EXTENSION`). The instructor check the
- * matrix cites (`api.py:2226`) belongs to `ResetStudentAttemptsForEntranceExam`.
- * Every row whose legacy rule reaches the staff level, directly or through the
- * compatibility layer, is allowed M.
- */
-const V1_DELETE_GAP: GradingGap = {
-  reason:
-    'IDASH-05-2: v1 reset_student_attempts with delete_module accepts the staff level, not only the instructor level',
-  issue: 'https://github.com/openedx/openedx-authz/issues/493',
-};
-
-/**
- * Whether the row reaches the legacy staff level, which the v1 views check on
- * both paths: every row with action I, whose legacy rule or legacy equivalent
- * is the staff level, and the Staff role left unmigrated in manual mode
- * (`role-matrix.md`, note 6).
- */
-function legacyStaffLevel(row: MatrixRow): boolean {
-  return row.actions.I || row.legacyRole === 'staffRole';
-}
-
 /** The known gaps a row's API case runs into. */
 function gradingGaps(row: MatrixRow): GradingGap[] {
   const gaps: GradingGap[] = [];
   if (row.actions.I && !row.actions.J) gaps.push(BULK_DENIAL_GAP);
-  if (legacyStaffLevel(row) && !row.actions.M) gaps.push(V1_DELETE_GAP);
   return gaps;
 }
 
