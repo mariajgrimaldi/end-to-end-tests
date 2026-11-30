@@ -282,21 +282,29 @@ for (const path of ['legacy', 'authz'] as const) {
 }
 
 /**
- * Opening a hidden tab by its URL (T-3): with the flag on, the dashboard shows
- * the tab's Access Denied alert in place of its content and no data rows, and
- * the nav still does not offer the tab. Course Editor covers the four AuthZ tabs
- * it lacks, which are the four with tab-level data (Course Info, Enrollments,
- * Date Extensions and Cohorts), one test per tab. The MFE gates a tab only where
- * AuthZ is enabled for the course, so the legacy path is covered by the API
- * refusals instead.
+ * Opening a tab the row is not offered by its URL (T-3): with the flag on, the
+ * dashboard shows the tab's Access Denied alert in place of its content and no
+ * data rows, and the nav still does not offer the tab. Every AuthZ-path row
+ * that opens the dashboard gets one test per tab it lacks, which covers the
+ * roles that read some of a tab's data through the API without being offered
+ * the tab (Course Limited Staff and Date Extensions, Course Data Researcher and
+ * Course Info). The MFE gates a tab only where AuthZ is enabled for the course,
+ * so the legacy path is covered by the API refusals instead.
  */
 test.describe('Instructor dashboard hidden tabs', { tag: [...DASHBOARD_AUTHZ_TAGS] }, () => {
   test.describe.configure({ timeout: TIMEOUTS.contentTest });
 
-  const row = rowsFor('authz').find((candidate) => candidate.role === 'courseEditor')!;
-  const hidden = AUTHZ_TABS.filter((tab) => !(row.tabs ?? []).includes(tab));
+  const hiddenTabs = rowsFor('authz').flatMap((row, index) =>
+    row.tabs === undefined
+      ? []
+      : AUTHZ_TABS.filter((tab) => !(row.tabs ?? []).includes(tab)).map((tab) => ({
+          row,
+          index,
+          tab,
+        })),
+  );
 
-  for (const tab of hidden) {
+  for (const { row, index, tab } of hiddenTabs) {
     test(
       `${rowName(row)} sees Access Denied and no data on the hidden ${tab} tab by URL (${tab})${legacySuffix(row, 'A')}`,
       { tag: ['@regression', '@mfe-instructor-dashboard'] },
@@ -313,7 +321,7 @@ test.describe('Instructor dashboard hidden tabs', { tag: [...DASHBOARD_AUTHZ_TAG
         testInfo,
       ) => {
         void studioAuthorSession;
-        const slot = `DH${TAB_SLOT_CODE[tab]}${testInfo.parallelIndex}R${testInfo.retry}`;
+        const slot = `DH${index}${TAB_SLOT_CODE[tab]}W${testInfo.parallelIndex}R${testInfo.retry}`;
         const fixtures = {
           page,
           config,

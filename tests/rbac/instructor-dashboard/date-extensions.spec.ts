@@ -256,8 +256,7 @@ for (const path of ['legacy', 'authz'] as const) {
  * view-only alert exactly when K is denied, so that test belongs to K. A row
  * allowed K then resets the seeded extension and grants a new one through the
  * UI, and the list API confirms each (K). A row that opens the dashboard
- * without the tab gets Access Denied on the tab's URL and no add button. The
- * tab is offered with the view permission alone, so that test belongs to Q.
+ * without the tab is checked in `access.spec.ts`, with the other hidden tabs.
  */
 test.describe(
   'Instructor dashboard date extensions controls, authz path',
@@ -394,44 +393,5 @@ test.describe(
      * permission offers the tab. Viewing (Q) alone is enough, so this is Q's
      * test; the add button is missing because the tab does not render at all.
      */
-    opensDashboard
-      .filter((row) => !seesTab(row))
-      .forEach((row: MatrixRow, index) => {
-        test(
-          `${capabilityTitle(row, 'Q', 'is refused the tab by URL')}`,
-          { tag: ['@regression', ...modeTags(row)] },
-          async (
-            {
-              page,
-              config,
-              adminLms,
-              authzMigrationMode,
-              studioAuthorSession,
-              resyncStudioAuthor,
-              roundTripLearner,
-              newLearner,
-            },
-            testInfo,
-          ) => {
-            const fixtures = {
-              page,
-              config,
-              adminLms,
-              authzMigrationMode,
-              resyncStudioAuthor,
-              roundTripLearner,
-              newLearner,
-            };
-            void studioAuthorSession;
-            const slot = `XDQ${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
-            await withExtensionCase(row, slot, fixtures, async ({ courseKey, actor }) => {
-              const tab = new InstructorDateExtensionsPage(actor.page, fixtures.config);
-              await tab.goto(courseKey, INSTRUCTOR_TAB_IDS.dateExtensions);
-              await expect(tab.accessDeniedAlert).toHaveCount(1);
-              await expect(tab.addButton).toHaveCount(0);
-            });
-          },
-        );
-      });
   },
 );
