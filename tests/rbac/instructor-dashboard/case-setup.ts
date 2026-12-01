@@ -189,10 +189,32 @@ export function sharedCaseCourse(
   options: CourseContentOptions,
 ): Promise<SharedCaseCourse> {
   return oncePerWorker(`case-course:${slot}`, async () => {
-    const courseKey = await migrationCourse(author, config, getRunId(), slot, org);
-    const content = await addCourseContent(author, config, courseKey, slot, options);
+    const courseSlot = nextCourseSlot(slot);
+    const courseKey = await migrationCourse(author, config, getRunId(), courseSlot, org);
+    const content = await addCourseContent(author, config, courseKey, courseSlot, options);
     return { courseKey, content };
   });
+}
+
+/** How many times this worker has started building the course of each slot. */
+const courseBuilds = new Map<string, number>();
+
+/**
+ * The slot that names the course of a build: `slot` itself the first time, and
+ * `slot` with the attempt number after a failed build. Studio can finish
+ * creating a course after the client gave up waiting, so a new attempt under
+ * the same name would fail with `CourseExistsError`.
+ *
+ * Args:
+ *   slot: the slot `sharedCaseCourse` was called with, for example `CTl3W0R0`.
+ *
+ * Returns:
+ *   The slot for this build, for example `CTl3W0R0` and then `CTl3W0R0B1`.
+ */
+function nextCourseSlot(slot: string): string {
+  const attempt = courseBuilds.get(slot) ?? 0;
+  courseBuilds.set(slot, attempt + 1);
+  return attempt === 0 ? slot : `${slot}B${attempt}`;
 }
 
 /**
