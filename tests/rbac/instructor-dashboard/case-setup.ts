@@ -256,7 +256,7 @@ const DRF_ACTIONS: ReadonlySet<ActionId> = new Set([
   'R',
 ]);
 
-/** The status a denied request answers with: `404` for Studio's cohort settings (O), `403` elsewhere. */
+/** The status a denied request answers with: `404` for the cohort settings endpoint (O), `403` elsewhere. */
 const deniedStatus = (action: ActionId): number => (action === 'O' ? 404 : 403);
 
 /** Reads one response as an {@link ActionOutcome} of `action`. */

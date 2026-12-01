@@ -21,7 +21,7 @@ import type { InstructorTabId } from '../../../src/config';
  * - K: grant and reset a date extension
  * - L: cohorts
  * - M: delete one learner's problem state through the v1 API; N: rescore the entrance exam
- * - O: Studio's cohort settings (`/courses/<key>/cohorts/settings`)
+ * - O: the cohort settings endpoint (`/courses/<key>/cohorts/settings`), which only the legacy LMS cohort page calls
  * - P: cohort CSV upload
  * - Q: list a learner's date extensions
  * - R: search a learner (`LearnerView`), which Grading and Date Extensions share

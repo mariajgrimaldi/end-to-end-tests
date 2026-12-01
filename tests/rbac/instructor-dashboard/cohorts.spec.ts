@@ -185,12 +185,12 @@ function cohortRequests(
     // The settings view is session-authenticated (`login_required`): a redirect
     // to sign-in must read as unexpected, never as an allowed sign-in page.
     {
-      name: 'view the Studio cohort settings',
+      name: 'view the cohort settings',
       action: 'O',
       send: () => actor.get(urls.studioSettings, { headers: json, maxRedirects: 0 }),
     },
     {
-      name: 'change the Studio cohort settings',
+      name: 'change the cohort settings',
       action: 'O',
       send: () =>
         actor.patch(urls.studioSettings, {
@@ -251,7 +251,7 @@ type CohortAction = (typeof COHORT_ACTIONS)[number];
 /** What each action lets the actor do, as the API test titles name it. */
 const API_CAPABILITY: Readonly<Record<CohortAction, string>> = {
   L: 'lists, creates and fills cohorts',
-  O: 'views and changes the Studio cohort settings',
+  O: 'views and changes the cohort settings',
   P: 'uploads a cohort CSV',
 };
 
