@@ -25,6 +25,10 @@ import type { InstructorTabId } from '../../../src/config';
  * - P: cohort CSV upload
  * - Q: list a learner's date extensions
  * - R: search a learner (`LearnerView`), which Grading and Date Extensions share
+ * - S: use the Gradebook: `has_gradebook_access` of the dashboard model, which
+ *   shows View Gradebook, and the Gradebook API (`GET /api/grades/v1/gradebook/<key>/grading-info`)
+ * - T: view the grading settings: the Grading tab's options menu and the grading
+ *   configuration (`GET …/grading-config`)
  */
 export const ACTION_IDS = [
   'A',
@@ -45,6 +49,8 @@ export const ACTION_IDS = [
   'P',
   'Q',
   'R',
+  'S',
+  'T',
 ] as const;
 
 export type ActionId = (typeof ACTION_IDS)[number];
@@ -103,7 +109,10 @@ type Cells = Readonly<Record<ActionId, boolean>>;
  *
  * The forum roles (H) are not part of the migration (openedx-authz#485),
  * although they are added and removed through the Course Team endpoint that
- * #39365 migrates. M and N are v1 views the MFE does not call.
+ * #39365 migrates. M and N are v1 views the MFE does not call. S is the access
+ * check of the Gradebook API (`has_gradebook_api_access` in
+ * `lms/djangoapps/grades/rest_api/v1/gradebook_views.py`), which #39445 reports
+ * as `has_gradebook_access` and which never reads AuthZ permissions.
  */
 export const ACTION_MIGRATED_BY: Readonly<Record<ActionId, string | null>> = {
   A: '#39255',
@@ -124,6 +133,8 @@ export const ACTION_MIGRATED_BY: Readonly<Record<ActionId, string | null>> = {
   P: '#39363',
   Q: '#39362',
   R: '#39362',
+  S: null,
+  T: '#39366',
 };
 
 /** Whether a PR moves `action` to AuthZ. */
@@ -147,9 +158,18 @@ export interface MatrixRow {
   /**
    * Set on an AuthZ-path row whose AuthZ role is not migrated: one of the hidden
    * legacy roles of openedx-authz, or a role no schema defines. The platform
-   * hands such a role back to the legacy check, so it behaves as on `master`.
+   * hands such a role back to the legacy check, so it behaves as on `master`,
+   * except on the actions of {@link grantedByAuthz}.
    */
   readonly notMigrated?: true;
+  /**
+   * The migrated actions a row that is not migrated gets although its role is
+   * denied them on `master`, because openedx-authz#664 gives the hidden role a
+   * permission for them. The platform asks AuthZ first and falls back to the
+   * legacy check only when AuthZ denies (`user_has_instructor_permission` in
+   * `lms/djangoapps/instructor/authz/api.py`), so such a role holds the union.
+   */
+  readonly grantedByAuthz?: readonly ActionId[];
   readonly actions: Cells;
   /**
    * The {@link AUTHZ_TABS} the role sees, in the dashboard's order. `undefined`
@@ -163,10 +183,14 @@ export interface MatrixRow {
 /**
  * Whether the row's result for `action` is its role's result on `master`: on
  * the legacy path, for an action no PR migrates, and for a role that is not
- * migrated.
+ * migrated, unless openedx-authz#664 gives that role the action.
  */
 export function behavesAsLegacy(row: MatrixRow, action: ActionId): boolean {
-  return row.path === 'legacy' || !isActionMigrated(action) || row.notMigrated === true;
+  return (
+    row.path === 'legacy' ||
+    !isActionMigrated(action) ||
+    (row.notMigrated === true && !(row.grantedByAuthz ?? []).includes(action))
+  );
 }
 
 /** Parses a row of `Y`/`N` cells, one per action in {@link ACTION_IDS} order. */
@@ -217,27 +241,34 @@ const READ_ONLY_TABS: readonly AuthzTab[] = ['course_team', 'grading'];
  * with `delete_module`, which checks the staff level (`GIVE_STUDENT_EXTENSION`)
  * and asks for the instructor level only for `all_students`. Q and R check
  * `VIEW_DASHBOARD`, the rule of A, so Data Researcher lists extensions and
- * searches learners although it is not offered either tab.
+ * searches learners although it is not offered either tab. T checks
+ * `VIEW_DASHBOARD` too (`GradingConfigView.permission_name`). S needs course
+ * author access (`has_course_author_access`), which the staff and instructor
+ * roles give at the course or organization level and Limited Staff gives in
+ * the LMS only (`get_user_permissions` in `common/djangoapps/student/auth.py`).
  */
-//                         A B C D E F G H I J K L M N O P Q R
-const LEGACY_FULL = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y');
-const LEGACY_ADMIN = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y N Y Y');
-const LEGACY_STAFF = cells('Y Y Y Y N N N N Y N Y Y Y N Y N Y Y');
-const LEGACY_DISCUSSION_ADMIN = cells('Y Y Y Y N Y N Y Y N Y Y Y N Y N Y Y');
-const LEGACY_DATA_RESEARCHER = cells('Y Y N N N N N N N N N N N N N N Y Y');
-const NONE = cells('N N N N N N N N N N N N N N N N N N');
+//                         A B C D E F G H I J K L M N O P Q R S T
+const LEGACY_FULL = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y');
+const LEGACY_ADMIN = cells('Y Y Y Y Y Y Y Y Y Y Y Y Y Y Y N Y Y Y Y');
+const LEGACY_STAFF = cells('Y Y Y Y N N N N Y N Y Y Y N Y N Y Y Y Y');
+const LEGACY_DISCUSSION_ADMIN = cells('Y Y Y Y N Y N Y Y N Y Y Y N Y N Y Y Y Y');
+const LEGACY_DATA_RESEARCHER = cells('Y Y N N N N N N N N N N N N N N Y Y N Y');
+const NONE = cells('N N N N N N N N N N N N N N N N N N N N');
 
 /*
  * What AuthZ gives each role on the migrated actions. The All Learners actions
  * (J) need `courses.manage_bulk_learner_grading`, which only Course Admin holds
  * (openedx-authz#661), and the learner search (R) needs
- * `courses.view_learner_course_status`.
+ * `courses.view_learner_course_status`. The grading settings (T) need
+ * `courses.view_grading_settings`, which Course Admin, Course Staff, Course
+ * Editor and Course Auditor hold (`course_authoring/schema/role_extensions.yaml`
+ * in openedx-authz#664).
  */
-//                              A B C D E F G H I J K L M N O P Q R
-const AUTHZ_FULL = authzCells('Y Y Y Y Y Y Y - Y Y Y Y - - Y Y Y Y');
-const AUTHZ_STAFF = authzCells('Y Y Y Y N Y N - Y N Y Y - - Y Y Y Y');
-const AUTHZ_READ_ONLY = authzCells('Y N N N N Y N - N N N N - - N N N N');
-const AUTHZ_NONE = authzCells('N N N N N N N - N N N N - - N N N N');
+//                              A B C D E F G H I J K L M N O P Q R S T
+const AUTHZ_FULL = authzCells('Y Y Y Y Y Y Y - Y Y Y Y - - Y Y Y Y - Y');
+const AUTHZ_STAFF = authzCells('Y Y Y Y N Y N - Y N Y Y - - Y Y Y Y - Y');
+const AUTHZ_READ_ONLY = authzCells('Y N N N N Y N - N N N N - - N N N N - Y');
+const AUTHZ_NONE = authzCells('N N N N N N N - N N N N - - N N N N - N');
 
 /**
  * `role-matrix.md`, "Legacy path (flag off)". The compatibility layer reads each
@@ -275,7 +306,10 @@ const LEGACY_ROWS: readonly MatrixRow[] = (
 ).map((row) => ({ ...row, path: 'legacy' as const }));
 
 /** An AuthZ-path row before its cells are derived. */
-interface AuthzRowSpec extends Omit<MatrixRow, 'path' | 'actions' | 'notMigrated'> {
+interface AuthzRowSpec extends Omit<
+  MatrixRow,
+  'path' | 'actions' | 'notMigrated' | 'grantedByAuthz'
+> {
   /** The role's result on `master`, which the row keeps wherever AuthZ does not decide. */
   readonly legacy: Cells;
   /**
@@ -283,20 +317,58 @@ interface AuthzRowSpec extends Omit<MatrixRow, 'path' | 'actions' | 'notMigrated
    * not migrated, so the row keeps its legacy result on every action.
    */
   readonly authz?: Readonly<Partial<Record<ActionId, boolean>>>;
+  /**
+   * For a role that is not migrated, the migrated actions whose permission
+   * openedx-authz#664 gives it, which the row allows on top of its legacy result.
+   */
+  readonly hiddenRoleGrants?: readonly ActionId[];
 }
 
 /**
  * The row's cells: AuthZ's answer on each migrated action of a migrated role,
- * and the role's legacy result everywhere else.
+ * and the role's legacy result everywhere else. A role that is not migrated
+ * also gets the migrated actions openedx-authz#664 gives it.
  */
-function authzRow({ legacy, authz, ...row }: AuthzRowSpec): MatrixRow {
+function authzRow({ legacy, authz, hiddenRoleGrants = [], ...row }: AuthzRowSpec): MatrixRow {
+  if (authz === undefined) {
+    const granted = hiddenRoleGrants.filter((id) => isActionMigrated(id) && !legacy[id]);
+    const actions = Object.fromEntries(
+      ACTION_IDS.map((id) => [id, legacy[id] || granted.includes(id)]),
+    ) as Record<ActionId, boolean>;
+    return granted.length === 0
+      ? { ...row, path: 'authz', notMigrated: true, actions }
+      : { ...row, path: 'authz', notMigrated: true, grantedByAuthz: granted, actions };
+  }
   const actions = Object.fromEntries(
-    ACTION_IDS.map((id) => [id, (isActionMigrated(id) ? authz?.[id] : undefined) ?? legacy[id]]),
+    ACTION_IDS.map((id) => [id, (isActionMigrated(id) ? authz[id] : undefined) ?? legacy[id]]),
   ) as Record<ActionId, boolean>;
-  return authz === undefined
-    ? { ...row, path: 'authz', notMigrated: true, actions }
-    : { ...row, path: 'authz', actions };
+  return { ...row, path: 'authz', actions };
 }
+
+/**
+ * The migrated actions whose permission openedx-authz#664 gives Course Limited
+ * Staff (`course_limited_staff` in the `role_extensions.yaml` files of the
+ * `course_authoring`, `enrollments`, `learner_administration` and
+ * `learner_grading` applets): any dashboard permission (A),
+ * `courses.view_course_info` (B), the enrollment permissions (C, D),
+ * `courses.manage_learner_grading` (I), `courses.view_cohorts` and
+ * `courses.manage_cohorts` (L, O, P), `courses.view_learner_course_status` (R)
+ * and `courses.view_grading_settings` (T). Of these, only the cohort CSV upload
+ * (P, `CohortCSV` with `courses.manage_cohorts`) is denied to the role on
+ * `master`. The other hidden roles get no dashboard permission.
+ */
+const LIMITED_STAFF_GRANTS: readonly ActionId[] = [
+  'A',
+  'B',
+  'C',
+  'D',
+  'I',
+  'L',
+  'O',
+  'P',
+  'R',
+  'T',
+];
 
 /**
  * `role-matrix.md`, "AuthZ path (flag on)". AuthZ decides the migrated actions
@@ -341,7 +413,13 @@ const AUTHZ_ROWS: readonly MatrixRow[] = (
       note: 'Note 3: opens the dashboard with a read-only Course Team and the Grading tab',
     },
     { role: 'courseAuditor', legacy: NONE, authz: AUTHZ_READ_ONLY, tabs: READ_ONLY_TABS },
-    { role: 'courseLimitedStaff', legacy: LEGACY_STAFF, tabs: STAFF_TABS },
+    {
+      role: 'courseLimitedStaff',
+      legacy: LEGACY_STAFF,
+      hiddenRoleGrants: LIMITED_STAFF_GRANTS,
+      tabs: STAFF_TABS,
+      note: 'Not migrated, and openedx-authz#664 adds the cohort CSV upload (P) to its legacy result',
+    },
     { role: 'courseDataResearcher', legacy: LEGACY_DATA_RESEARCHER, tabs: [] },
     { role: 'courseBetaTester', legacy: NONE, tabs: undefined },
     {

@@ -7,7 +7,10 @@ import {
   addToCohortV1,
   cohortApiUrls,
   createCohortV1,
+  createContentGroups,
+  enableCohortsV1,
   fetchCsrfToken,
+  listCohortsV1,
   type Cohort,
 } from '../../../src/api';
 import { InstructorCohortsPage } from '../../../src/pages/lms/instructor/cohorts.page';
@@ -29,6 +32,7 @@ import {
   type RowSetupContext,
 } from './helpers';
 import { behavesAsLegacy, rowName, rowsFor, type ActionId, type MatrixRow } from './role-matrix';
+import { CohortManagementTab } from './tab-pages';
 
 /**
  * Cohort management and the other consumers of the cohort endpoints, for every
@@ -470,6 +474,243 @@ test.describe(
           },
         );
       }
+    });
+  },
+);
+
+/** The content group a management case links a cohort to, and the configuration that holds it. */
+interface CourseContentGroup {
+  readonly partitionId: number;
+  readonly groupId: number;
+}
+
+/**
+ * The content group of each course this worker process built for the
+ * management cases. A shared course is named after its worker process
+ * (`sharedCaseCourse`), so a course key never outlives this cache.
+ */
+const contentGroups = new Map<string, Promise<CourseContentGroup>>();
+
+/**
+ * The course's content group, which the first management case of the course
+ * creates in Settings > Group Configurations as the worker author. The case
+ * creates it once, since a second configuration of the `cohort` scheme would
+ * not be the one the Cohorts tab offers. A creation that fails is dropped, so
+ * the next case tries again.
+ */
+function courseContentGroup(
+  author: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+  label: string,
+): Promise<CourseContentGroup> {
+  const cached = contentGroups.get(courseKey);
+  if (cached !== undefined) return cached;
+  const created = createContentGroups(author, config, courseKey, [`E2E group ${label}`]).then(
+    (configuration) => ({ partitionId: configuration.id, groupId: configuration.groups[0]!.id }),
+  );
+  contentGroups.set(courseKey, created);
+  created.catch(() => contentGroups.delete(courseKey));
+  return created;
+}
+
+/** What the worker author put in a management case's course before the row was set up. */
+interface ManagementCase {
+  readonly ctx: RowSetupContext;
+  readonly cohort: Cohort;
+  readonly group: CourseContentGroup;
+}
+
+/**
+ * Gets the course the row's management cases share, turns cohorts on, gets the
+ * course's content group and adds this case's manual cohort, all as the worker
+ * author before the row is set up. Turning cohorts on in every case means a
+ * case that stopped after disabling them does not decide the next one. The
+ * cohort name carries `label`, since cohort names must be unique in a course.
+ */
+async function prepareManagementCase(
+  row: MatrixRow,
+  slot: string,
+  label: string,
+  fixtures: {
+    readonly author: APIRequestContext;
+    readonly config: AppConfig;
+    readonly adminLms: RowSetupContext['adminLms'];
+    readonly mode: MigrationMode;
+    readonly actor: RowSetupContext['actor'];
+  },
+): Promise<ManagementCase> {
+  const { author, config } = fixtures;
+  const org = orgFor(row, slot);
+  const { courseKey } = await sharedCaseCourse(author, config, slot, org, { cohorts: true });
+  await enableCohortsV1(author, config, courseKey);
+  const group = await courseContentGroup(author, config, courseKey, slot);
+  const cohort = await createCohortV1(author, config, courseKey, {
+    name: `E2E cohort ${slot}${label}`,
+    assignmentType: 'manual',
+  });
+  return {
+    cohort,
+    group,
+    ctx: {
+      config,
+      author,
+      adminLms: fixtures.adminLms,
+      courseKey,
+      org: org ?? config.org ?? courseKey.slice('course-v1:'.length).split('+')[0]!,
+      mode: fixtures.mode,
+      actor: fixtures.actor,
+    },
+  };
+}
+
+/**
+ * Whether cohorts are on for the course, as the Cohorts tab reads it
+ * (`GET /api/cohorts/v1/settings/<key>`), or the status of a failed reading.
+ */
+async function readIsCohorted(
+  actor: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+): Promise<boolean | string> {
+  const response = await actor.get(`${config.baseUrls.lms}/api/cohorts/v1/settings/${courseKey}`, {
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok()) return `unexpected ${response.status()}`;
+  return ((await response.json()) as { is_cohorted?: boolean }).is_cohorted === true;
+}
+
+/**
+ * "View and manage cohorts", the steps the API cases of L do not drive: linking
+ * the course's content group to a cohort from the cohort's settings, and
+ * disabling cohorts and enabling them again from the Cohorts tab. Each row that
+ * may manage cohorts with the flag on gets one test per step. A row without L
+ * sees none of these controls, which the cohorts tab cases above already read.
+ *
+ * Both tests of a row share a course of their own, since disabling cohorts
+ * changes what the row's other cohort cases read. The UI drives each step and
+ * the v1 cohorts API, read as the actor, decides it.
+ */
+test.describe(
+  'Instructor dashboard cohort management, authz path',
+  { tag: [...DASHBOARD_AUTHZ_TAGS, '@cohorts'] },
+  () => {
+    test.describe.configure({ timeout: TIMEOUTS.contentTest });
+
+    const authzRows = rowsFor('authz');
+    const managesCohorts = authzRows.filter(
+      (row) => row.actions.L && row.tabs?.includes('cohorts'),
+    );
+    managesCohorts.forEach((row: MatrixRow) => {
+      const index = authzRows.indexOf(row);
+
+      /**
+       * The cohort's settings list the course's content group under Associated
+       * Content Group, and saving it links the group to the cohort
+       * (`PATCH …/cohorts/<id>`, `courses.manage_cohorts`).
+       */
+      test(
+        `${capabilityTitle(row, "links the course's content group to a cohort", 'L')}`,
+        { tag: ['@regression', ...modeTags(row)] },
+        async (
+          {
+            page,
+            config,
+            adminLms,
+            authzMigrationMode,
+            studioAuthorSession,
+            resyncStudioAuthor,
+            roundTripLearner,
+          },
+          testInfo,
+        ) => {
+          void studioAuthorSession;
+          const slot = `CM${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          await resyncStudioAuthor();
+          const { ctx, cohort, group } = await prepareManagementCase(row, slot, 'G', {
+            author: page.request,
+            config,
+            adminLms,
+            mode: modeOf(authzMigrationMode),
+            actor: roundTripLearner,
+          });
+          const setup = await setUpRow(row, ctx);
+          try {
+            const cohortsTab = new CohortManagementTab(roundTripLearner.page, config);
+            await expect
+              .poll(() => cohortsTab.openAsViewer(ctx.courseKey), {
+                timeout: TIMEOUTS.rbacMigration,
+              })
+              .toBe('cohorts');
+            await cohortsTab.openCohortSettings(cohort.id);
+            await expect(cohortsTab.contentGroupOption(group.groupId)).toHaveCount(1);
+            const saved = await cohortsTab.linkContentGroup(group.groupId);
+            expect(saved.status()).toBe(204);
+            const linked = (
+              await listCohortsV1(roundTripLearner.request, config, ctx.courseKey)
+            ).find((listed) => listed.id === cohort.id);
+            expect({
+              groupId: linked?.group_id,
+              partitionId: linked?.user_partition_id,
+            }).toEqual({ groupId: group.groupId, partitionId: group.partitionId });
+          } finally {
+            await tearDownRow(ctx, setup);
+          }
+        },
+      );
+
+      /**
+       * Disable Cohorts, confirmed, turns cohorts off, and Enable Cohorts turns
+       * them on again with the course's cohorts listed
+       * (`PUT /api/cohorts/v1/settings/<key>`, `courses.manage_cohorts`).
+       */
+      test(
+        `${capabilityTitle(row, 'disables cohorts and enables them again', 'L')}`,
+        { tag: ['@regression', ...modeTags(row)] },
+        async (
+          {
+            page,
+            config,
+            adminLms,
+            authzMigrationMode,
+            studioAuthorSession,
+            resyncStudioAuthor,
+            roundTripLearner,
+          },
+          testInfo,
+        ) => {
+          void studioAuthorSession;
+          const slot = `CM${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          await resyncStudioAuthor();
+          const { ctx, cohort } = await prepareManagementCase(row, slot, 'E', {
+            author: page.request,
+            config,
+            adminLms,
+            mode: modeOf(authzMigrationMode),
+            actor: roundTripLearner,
+          });
+          const setup = await setUpRow(row, ctx);
+          try {
+            const actor = roundTripLearner.request;
+            const cohortsTab = new CohortManagementTab(roundTripLearner.page, config);
+            await expect
+              .poll(() => cohortsTab.openAsViewer(ctx.courseKey), {
+                timeout: TIMEOUTS.rbacMigration,
+              })
+              .toBe('cohorts');
+
+            expect((await cohortsTab.disableCohorts()).status()).toBe(200);
+            await expect(cohortsTab.cohortPicker).toHaveCount(0);
+            expect(await readIsCohorted(actor, config, ctx.courseKey)).toBe(false);
+
+            expect((await cohortsTab.enableCohorts()).status()).toBe(200);
+            await expect(cohortsTab.cohortOption(cohort.id)).toHaveCount(1);
+            expect(await readIsCohorted(actor, config, ctx.courseKey)).toBe(true);
+          } finally {
+            await tearDownRow(ctx, setup);
+          }
+        },
+      );
     });
   },
 );

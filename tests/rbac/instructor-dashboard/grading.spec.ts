@@ -2,8 +2,14 @@ import type { APIRequestContext, APIResponse, Page } from '@playwright/test';
 
 import { expect, test, type TestFixtures, type WorkerFixtures } from '../../../src/fixtures';
 import { TIMEOUTS, getRunId, type AppConfig } from '../../../src/config';
-import { CSRF_HEADER, fetchCsrfToken, instructorApiBase } from '../../../src/api';
-import { InstructorGradingPage } from '../../../src/pages/lms/instructor/grading.page';
+import {
+  CSRF_HEADER,
+  clearCourseFlagOverride,
+  fetchCsrfToken,
+  instructorApiBase,
+  setCourseFlagOverride,
+} from '../../../src/api';
+import type { InstructorGradingPage } from '../../../src/pages/lms/instructor/grading.page';
 import type { MigrationMode, MigrationModeProbe } from '../../../src/steps';
 import { newOrgName } from '../transition/helpers';
 import {
@@ -14,15 +20,18 @@ import {
   sharedCaseCourse,
   type ActionOutcome,
   type CaseLearner,
+  type CourseContentOptions,
 } from './case-setup';
 import { issue, knownGap } from '../../../src/reporting';
 import { DASHBOARD_AUTHZ_TAGS, needsOwnOrg, setUpRow, tearDownRow } from './helpers';
 import { behavesAsLegacy, rowName, rowsFor, type ActionId, type MatrixRow } from './role-matrix';
+import { GradingOptionsTab, type GradebookVisit } from './tab-pages';
 
 /**
  * The Grading tab and the two instructor-only grading actions of the v1 API,
  * with `authz.enable_course_authoring` off and on (FR-5 and FR-11 of the
- * openedx-authz#485 e2e spec; actions R, I, J, M and N of the role matrix).
+ * openedx-authz#485 e2e spec; actions R, I, J, M and N of the role matrix),
+ * and the Gradebook (S) and grading settings (T) the tab links to.
  *
  * Each case puts one actor in one role on the course its row shares in the
  * worker, with a graded problem the case's own learner has answered wrong, and
@@ -215,6 +224,41 @@ function learnerSearchRequests(
 }
 
 /**
+ * The Gradebook API's assignment types (`GET /api/grades/v1/gradebook/<key>/grading-info`)
+ * for action S. It answers `403` to a user without course author access, the
+ * check behind `has_gradebook_access`.
+ */
+function gradebookRequests(
+  actor: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+): readonly GradingRequest[] {
+  const url = `${config.baseUrls.lms}/api/grades/v1/gradebook/${courseKey}/grading-info`;
+  return [
+    {
+      label: 'Gradebook grading info',
+      action: 'S',
+      probe: () => actor.get(url, { headers: { Accept: 'application/json' } }),
+    },
+  ];
+}
+
+/**
+ * The grading configuration the options menu opens (`GET …/grading-config`), for
+ * action T. It needs `courses.view_grading_settings` with the flag on and
+ * `VIEW_DASHBOARD` with it off (`GradingConfigView` in
+ * `lms/djangoapps/instructor/views/api_v2.py`).
+ */
+function gradingConfigRequests(
+  actor: APIRequestContext,
+  config: AppConfig,
+  courseKey: string,
+): readonly GradingRequest[] {
+  const url = `${instructorApiBase(config, courseKey)}/grading-config`;
+  return [{ label: 'grading configuration', action: 'T', probe: () => actor.get(url) }];
+}
+
+/**
  * One capability of the API cases: a matrix action, what it does as a title
  * reads it, and the requests that exercise it. Each gets its own test, so a
  * difference on one action does not hide the result of the others.
@@ -245,7 +289,15 @@ const API_CAPABILITIES: readonly GradingCapability[] = [
     does: 'rescores the entrance exam through the v1 API',
     requests: entranceExamRequests,
   },
+  { action: 'S', does: 'reads the Gradebook API', requests: gradebookRequests },
+  { action: 'T', does: 'reads the grading configuration', requests: gradingConfigRequests },
 ];
+
+/**
+ * What the course of a row's API cases holds. The row's Gradebook cases share
+ * that course, so both call sites pass this one value.
+ */
+const API_CASE_CONTENT: CourseContentOptions = { gradedProblem: true, entranceExam: true };
 
 /**
  * A capability test's title. On the AuthZ path, a row whose result for the
@@ -310,8 +362,8 @@ function gradingGaps(row: MatrixRow, action: ActionId): GradingGap[] {
 }
 
 /**
- * One API test per row and capability, so each of R, I, J, M and N passes or
- * fails on its own. The tests of one row share one course per worker, built
+ * One API test per row and capability, so each of R, I, J, M, N, S and T
+ * passes or fails on its own. The tests of one row share one course per worker, built
  * with the same content, so the setup does not depend on which capability the
  * test checks or which test of the row runs first.
  */
@@ -358,7 +410,7 @@ for (const path of ['legacy', 'authz'] as const) {
                 config,
                 slot,
                 org,
-                { gradedProblem: true, entranceExam: true },
+                API_CASE_CONTENT,
               );
               const learner = await newLearner();
               const content = await addLearnerContent(learner, config, courseKey, course);
@@ -449,7 +501,7 @@ async function withGradingTab(
   fixtures: GradingTabFixtures,
   row: MatrixRow,
   slot: string,
-  check: (grading: InstructorGradingPage) => Promise<void>,
+  check: (grading: GradingOptionsTab, courseKey: string) => Promise<void>,
 ): Promise<void> {
   const { page, config, adminLms, authzMigrationMode, resyncStudioAuthor, roundTripLearner } =
     fixtures;
@@ -468,18 +520,162 @@ async function withGradingTab(
   };
   const setup = await setUpRow(row, ctx);
   try {
-    const grading = new InstructorGradingPage(actor.page, config);
+    const grading = new GradingOptionsTab(actor.page, config);
     await grading.goto(courseKey, 'grading');
     await grading.waitForPermissions();
-    await check(grading);
+    await check(grading, courseKey);
   } finally {
     await tearDownRow(ctx, setup);
   }
 }
 
 /**
- * Two UI tests per row offered the Grading tab: the controls action I gates,
- * and the All Learners cards of action J, so each passes or fails on its own.
+ * The flag that lets the Gradebook API list a course's grades
+ * (`WRITABLE_GRADEBOOK` in `lms/djangoapps/grades/config/waffle.py`, checked by
+ * `verify_writable_gradebook_enabled` on `GradebookView`). The case "Open the
+ * Gradebook" asks for it on the course.
+ */
+const WRITABLE_GRADEBOOK_FLAG = 'grades.writable_gradebook';
+
+/**
+ * Whether the Gradebook MFE refuses a row that View Gradebook let in. The MFE
+ * accepts global staff and the staff, limited staff, instructor and support
+ * roles held on the exact course (`getCanUserViewGradebook` in
+ * frontend-app-gradebook 2.0.0-alpha.9), and the enrollment roles API reports
+ * an organization-wide AuthZ assignment without a course
+ * (`_get_orgs_and_course_ids_from_authz_scope` in
+ * `common/djangoapps/student/roles.py`). A role that reaches the whole
+ * organization is therefore refused, as the case expects.
+ */
+function gradebookRefuses(row: MatrixRow): boolean {
+  return needsOwnOrg(row);
+}
+
+/**
+ * Whether AuthZ allows the row every permission name, even one no schema
+ * defines. openedx-authz lets staff and superusers through on any course scope
+ * (`is_admin_or_superuser_check` in `src/openedx_authz/engine/matcher.py`),
+ * and global staff is the only such row.
+ */
+function allowsUndefinedPermissions(row: MatrixRow): boolean {
+  return row.role === 'globalStaff';
+}
+
+/**
+ * frontend-app-instructor-dashboard#276 shows View Grading Configuration only
+ * with `courses.view_grading_configuration` (`GradingActionRow.tsx`, line 58),
+ * which openedx-authz does not define, while `GradingConfigView` serves the
+ * configuration with `courses.view_grading_settings`. Every row that may view
+ * the grading settings misses the item, except global staff.
+ */
+const CONFIGURATION_ITEM_GAP: GradingGap = {
+  reason:
+    'View Grading Configuration needs courses.view_grading_configuration, which openedx-authz does not define, instead of courses.view_grading_settings',
+  issue: 'https://github.com/openedx/frontend-app-instructor-dashboard/pull/276',
+};
+
+/** The known gaps the configuration case of `row` runs into. */
+function configurationGaps(row: MatrixRow): GradingGap[] {
+  return row.actions.T && !allowsUndefinedPermissions(row) ? [CONFIGURATION_ITEM_GAP] : [];
+}
+
+/** The fixtures the Gradebook case needs on top of the Grading tab ones. */
+type GradebookFixtures = GradingTabFixtures & Pick<TestFixtures, 'newLearner'>;
+
+/**
+ * Puts the actor in the row's role on the course the row's API cases share,
+ * which holds a graded problem, adds a learner of this test who answered it,
+ * and turns the writable Gradebook on for the course, then opens the Grading
+ * tab as the actor and runs `check`. The role and the flag override are
+ * removed again whatever `check` does. The API cases only read the course, so
+ * the Gradebook case can share it.
+ */
+async function withGradebookCourse(
+  fixtures: GradebookFixtures,
+  row: MatrixRow,
+  slot: string,
+  check: (grading: GradingOptionsTab, courseKey: string, learner: CaseLearner) => Promise<void>,
+): Promise<void> {
+  const {
+    page,
+    config,
+    adminLms,
+    authzMigrationMode,
+    resyncStudioAuthor,
+    roundTripLearner,
+    newLearner,
+  } = fixtures;
+  const org = orgFor(row, slot);
+  await resyncStudioAuthor();
+  const { courseKey, content: course } = await sharedCaseCourse(
+    page.request,
+    config,
+    slot,
+    org,
+    API_CASE_CONTENT,
+  );
+  const learner = await newLearner();
+  await addLearnerContent(learner, config, courseKey, course);
+  const note = `e2e ${slot} gradebook`;
+  await adminLms((session) =>
+    setCourseFlagOverride(session, config, courseKey, {
+      flag: WRITABLE_GRADEBOOK_FLAG,
+      choice: 'on',
+      enabled: true,
+      note,
+    }),
+  );
+  const actor = roundTripLearner;
+  const ctx = {
+    config,
+    author: page.request,
+    adminLms,
+    courseKey,
+    org: org ?? config.org ?? courseKey.slice('course-v1:'.length).split('+')[0]!,
+    mode: modeOf(authzMigrationMode),
+    actor,
+  };
+  try {
+    const setup = await setUpRow(row, ctx);
+    try {
+      const grading = new GradingOptionsTab(actor.page, config);
+      await grading.goto(courseKey, 'grading');
+      await grading.waitForPermissions();
+      await check(grading, courseKey, learner);
+    } finally {
+      await tearDownRow(ctx, setup);
+    }
+  } finally {
+    await adminLms((session) =>
+      clearCourseFlagOverride(session, config, courseKey, WRITABLE_GRADEBOOK_FLAG, note),
+    );
+  }
+}
+
+/**
+ * What the Gradebook shows so far: whether it shows the refusal warning, and
+ * the usernames of the first grade list it loaded
+ * (`GET /api/grades/v1/gradebook/<key>/` answered `200`), or `null` before one.
+ */
+async function readGradebook(
+  visit: GradebookVisit,
+): Promise<{ readonly refused: number; readonly learners: string[] | null }> {
+  const loaded = visit.gradeResponses.find((response) => response.status() === 200);
+  const body = loaded
+    ? ((await loaded.json()) as { results?: readonly { username?: string }[] })
+    : undefined;
+  return {
+    refused: await visit.refusal.count(),
+    learners: body ? (body.results ?? []).map((entry) => entry.username ?? '') : null,
+  };
+}
+
+/**
+ * The UI tests of each row offered the Grading tab, one per capability, so
+ * each passes or fails on its own: the controls action I gates, the All
+ * Learners cards of action J, the grading configuration and Studio's grading
+ * settings the options menu opens (T), and the Gradebook View Gradebook opens
+ * (S).
  */
 test.describe('Instructor dashboard grading controls', { tag: [...DASHBOARD_AUTHZ_TAGS] }, () => {
   test.describe.configure({ timeout: TIMEOUTS.contentTest });
@@ -548,6 +744,160 @@ test.describe('Instructor dashboard grading controls', { tag: [...DASHBOARD_AUTH
           await withGradingTab(fixtures, row, slot, async (grading) => {
             await grading.showAllLearnersTools();
             await expect.poll(() => grading.actionCards.count()).toBe(row.actions.J ? 3 : 0);
+          });
+        },
+      );
+
+      const configGaps = configurationGaps(row);
+
+      /**
+       * "Open the grading configuration and settings", first half: the options
+       * menu offers View Grading Configuration to a row that may view the
+       * grading settings, and the item opens the configuration modal with the
+       * course's configuration (`GET …/grading-config`, `GradingConfigView`).
+       */
+      test(
+        `${capabilityTitle(row, 'opens the grading configuration from the options menu', 'T')}`,
+        {
+          tag: ['@regression', ...modeTags(row)],
+          annotation: configGaps.flatMap((gap) => [knownGap(gap.reason), issue(gap.issue)]),
+        },
+        async (
+          {
+            page,
+            config,
+            adminLms,
+            authzMigrationMode,
+            studioAuthorSession,
+            resyncStudioAuthor,
+            roundTripLearner,
+          },
+          testInfo,
+        ) => {
+          test.fail(
+            configGaps.length > 0,
+            configGaps.map((gap) => `${gap.reason}: ${gap.issue}`).join('; '),
+          );
+          void studioAuthorSession;
+          const slot = `GU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          const fixtures = {
+            page,
+            config,
+            adminLms,
+            authzMigrationMode,
+            resyncStudioAuthor,
+            roundTripLearner,
+          };
+          await withGradingTab(fixtures, row, slot, async (grading) => {
+            await grading.openGradingMenu();
+            await expect(grading.configurationOption).toHaveCount(row.actions.T ? 1 : 0);
+            if (!row.actions.T) return;
+            const configuration = await grading.openConfiguration();
+            expect(configuration.status()).toBe(200);
+            await expect(grading.dialog).toBeVisible();
+          });
+        },
+      );
+
+      /**
+       * "Open the grading configuration and settings", second half: the options
+       * menu offers View Course Grading Settings to a row that may view the
+       * grading settings, and the item opens Settings > Grading of the course in
+       * Studio, whose grading policy request
+       * (`GET /api/contentstore/v1/course_grading/<key>`) needs the same
+       * `courses.view_grading_settings` with the flag on (`CourseGradingView` in
+       * `cms/djangoapps/contentstore/rest_api/v1/views/grading.py`).
+       */
+      test(
+        `${capabilityTitle(row, "opens Studio's grading settings from the options menu", 'T')}`,
+        { tag: ['@regression', ...modeTags(row)] },
+        async (
+          {
+            page,
+            config,
+            adminLms,
+            authzMigrationMode,
+            studioAuthorSession,
+            resyncStudioAuthor,
+            roundTripLearner,
+          },
+          testInfo,
+        ) => {
+          void studioAuthorSession;
+          const slot = `GU${index}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          const fixtures = {
+            page,
+            config,
+            adminLms,
+            authzMigrationMode,
+            resyncStudioAuthor,
+            roundTripLearner,
+          };
+          await withGradingTab(fixtures, row, slot, async (grading, courseKey) => {
+            await grading.openGradingMenu();
+            await expect(grading.studioGradingLink).toHaveCount(row.actions.T ? 1 : 0);
+            if (!row.actions.T) return;
+            const studio = await grading.openStudioSettings(courseKey);
+            try {
+              expect({
+                opensGradingSettings: new URL(studio.page.url()).pathname.includes(
+                  `/course/${courseKey}/settings/grading`,
+                ),
+                gradingPolicy: studio.grading.status(),
+              }).toEqual({ opensGradingSettings: true, gradingPolicy: 200 });
+            } finally {
+              await studio.page.close();
+            }
+          });
+        },
+      );
+
+      /**
+       * "Open the Gradebook": View Gradebook is shown when the dashboard model
+       * reports `has_gradebook_access` (action S, `GradingActionRow.tsx`). It
+       * opens the Gradebook with the learner's grade, except for a role that
+       * reaches the whole organization, which the Gradebook refuses
+       * ({@link gradebookRefuses}).
+       */
+      test(
+        `${capabilityTitle(row, 'opens the Gradebook from View Gradebook', 'S')}`,
+        { tag: ['@regression', ...modeTags(row)] },
+        async (
+          {
+            page,
+            config,
+            adminLms,
+            authzMigrationMode,
+            studioAuthorSession,
+            resyncStudioAuthor,
+            roundTripLearner,
+            newLearner,
+          },
+          testInfo,
+        ) => {
+          void studioAuthorSession;
+          const apiIndex = rowsFor('authz').indexOf(row);
+          const slot = `Ga${apiIndex}W${testInfo.parallelIndex}R${testInfo.retry}`;
+          const fixtures = {
+            page,
+            config,
+            adminLms,
+            authzMigrationMode,
+            resyncStudioAuthor,
+            roundTripLearner,
+            newLearner,
+          };
+          await withGradebookCourse(fixtures, row, slot, async (grading, courseKey, learner) => {
+            await expect(grading.gradebookLink).toHaveCount(row.actions.S ? 1 : 0);
+            if (!row.actions.S) return;
+            const visit = await grading.followGradebook(courseKey);
+            await expect
+              .poll(() => readGradebook(visit), { timeout: TIMEOUTS.navigation })
+              .toEqual(
+                gradebookRefuses(row)
+                  ? { refused: 1, learners: null }
+                  : { refused: 0, learners: expect.arrayContaining([learner.identity.username]) },
+              );
           });
         },
       );
