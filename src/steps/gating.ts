@@ -96,6 +96,9 @@ export async function satisfyPrerequisiteByScore(
  * Submits `answer` to an authored problem as `learner` and returns the platform's
  * grade string (`"correct"` / `"incorrect"`). Used to check that each common
  * problem type grades a right answer right and a wrong one wrong.
+ *
+ * @throws {ApiError} when the platform answers with an error status, since then
+ *   no answer was saved and later steps would fail far from the cause.
  */
 export async function submitProblem(
   learner: APIRequestContext,
@@ -104,5 +107,13 @@ export async function submitProblem(
   problem: AuthoredProblem,
   answer: ProblemAnswer,
 ): Promise<string | undefined> {
-  return (await postProblemCheck(learner, config, courseKey, problem, answer)).success;
+  const result = await postProblemCheck(learner, config, courseKey, problem, answer);
+  if (result.status >= 400) {
+    throw new ApiError(`The problem check failed with status ${result.status}.`, {
+      status: result.status,
+      url: result.url,
+      body: result.body,
+    });
+  }
+  return result.success;
 }
