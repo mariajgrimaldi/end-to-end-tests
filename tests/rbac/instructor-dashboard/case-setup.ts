@@ -196,25 +196,34 @@ export function sharedCaseCourse(
   });
 }
 
-/** How many times this worker has started building the course of each slot. */
+/** How many times this worker process has started building the course of each slot. */
 const courseBuilds = new Map<string, number>();
 
 /**
- * The slot that names the course of a build: `slot` itself the first time, and
- * `slot` with the attempt number after a failed build. Studio can finish
- * creating a course after the client gave up waiting, so a new attempt under
- * the same name would fail with `CourseExistsError`.
+ * A short token for this worker process. The run ID is shared by every worker
+ * of a run, and Playwright starts a new worker process with an empty cache after
+ * a failure, so without this token the new process would build its course under
+ * a name an earlier process already used.
+ */
+const PROCESS_TOKEN = `P${Math.random().toString(36).slice(2, 6)}`;
+
+/**
+ * The slot that names the course of a build: `slot` with this process's token,
+ * and with the attempt number after a failed build. Studio can finish creating
+ * a course after the client gave up waiting, so a new attempt under the same
+ * name would fail with `CourseExistsError`.
  *
  * Args:
  *   slot: the slot `sharedCaseCourse` was called with, for example `CTl3W0R0`.
  *
  * Returns:
- *   The slot for this build, for example `CTl3W0R0` and then `CTl3W0R0B1`.
+ *   The slot for this build, for example `CTl3W0R0Pab12` and then `CTl3W0R0Pab12B1`.
  */
 function nextCourseSlot(slot: string): string {
   const attempt = courseBuilds.get(slot) ?? 0;
   courseBuilds.set(slot, attempt + 1);
-  return attempt === 0 ? slot : `${slot}B${attempt}`;
+  const base = `${slot}${PROCESS_TOKEN}`;
+  return attempt === 0 ? base : `${base}B${attempt}`;
 }
 
 /**
